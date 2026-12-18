@@ -632,4 +632,111 @@ class RealVocalCalibrationTest {
             unstableFalseIssues.isEmpty()
         )
     }
+
+    @Test
+    fun `passesNeighborBleedCheck rejects silent unvoiced bleed-free frames with zero salience`() {
+        val detector = HarmonyDeviationDetector()
+        val numFrames = 40
+        val hopSec = 0.025
+        val salienceBuf = FloatArray(numFrames * PitchSalienceExtractor.NUM_CENT_BINS) // all 0f (unvoiced/silent)
+        val directBuf = FloatArray(numFrames * PitchSalienceExtractor.NUM_SEMITONES) // all 0f
+        val rmsBuf = FloatArray(numFrames) { 0.05f } // breath/noise RMS above threshold
+        val salience = PitchSalienceResult(
+            numFrames = numFrames,
+            hopSec = hopSec,
+            salience = salienceBuf,
+            directSemitoneEnergy = directBuf,
+            directPeakOffsetCents = ByteArray(numFrames * PitchSalienceExtractor.NUM_SEMITONES) {
+                PitchSalienceExtractor.NO_DIRECT_PEAK
+            },
+            frameRms = rmsBuf
+        )
+
+        val obsMidi = 65 // F4 (present in neighbor slice 0, wrong tone candidate in slice 1)
+        val obsBin = (obsMidi - PitchSalienceExtractor.BASE_MIDI) * 10
+        val slices = listOf(
+            ChordSlice(0.0, 0.25, 1, 0.0, intArrayOf(65), mapOf(65 to listOf("P1"))),
+            ChordSlice(0.25, 1.0, 1, 1.0, intArrayOf(60), mapOf(60 to listOf("P1")))
+        )
+        val starts = doubleArrayOf(0.0, 0.25)
+        val ends = doubleArrayOf(0.25, 1.0)
+        // Active frames include bleed-free interior (t >= 0.43s -> frames 18..35)
+        val activeFrames = (10..35).toList()
+        val bfSal = FloatArray(PitchSalienceExtractor.NUM_CENT_BINS)
+        val bfDir = FloatArray(PitchSalienceExtractor.NUM_SEMITONES)
+
+        val unvoicedPass = detector.passesNeighborBleedCheck(
+            obsCents = obsMidi * 100.0,
+            obsMidiInt = obsMidi,
+            obsMidiFloat = obsMidi.toDouble(),
+            bin = obsBin,
+            expected = intArrayOf(60),
+            neighborIndices = listOf(0),
+            slices = slices,
+            sliceAudioStarts = starts,
+            sliceAudioEnds = ends,
+            activeFrames = activeFrames,
+            salience = salience,
+            bleedFreeAvgSalience = bfSal,
+            bleedFreeAvgDirect = bfDir
+        )
+        assertFalse(
+            "Zero-salience unvoiced bleed-free frames must never fail-open (0f >= 0f)",
+            unvoicedPass
+        )
+
+        // Contrast: when bleed-free frames carry real sustained salience & direct energy, check passes
+        for (f in 18..35) {
+            salienceBuf[f * PitchSalienceExtractor.NUM_CENT_BINS + obsBin] = 0.8f
+            directBuf[f * PitchSalienceExtractor.NUM_SEMITONES + (obsMidi - PitchSalienceExtractor.BASE_MIDI)] = 0.6f
+        }
+        val voicedPass = detector.passesNeighborBleedCheck(
+            obsCents = obsMidi * 100.0,
+            obsMidiInt = obsMidi,
+            obsMidiFloat = obsMidi.toDouble(),
+            bin = obsBin,
+            expected = intArrayOf(60),
+            neighborIndices = listOf(0),
+            slices = slices,
+            sliceAudioStarts = starts,
+            sliceAudioEnds = ends,
+            activeFrames = activeFrames,
+            salience = salience,
+            bleedFreeAvgSalience = bfSal,
+            bleedFreeAvgDirect = bfDir
+        )
+        assertTrue("Sustained wrong tone in bleed-free interior should pass bleed check", voicedPass)
+    }
+
+    @Test
+    fun `passesIntonationStabilityGate rejects NaN and non-finite frame deviations`() {
+        val detector = HarmonyDeviationDetector()
+        assertTrue(
+            "Clean steady detuning should pass stability gate",
+            detector.passesIntonationStabilityGate(listOf(30.0, 31.0, 29.0, 30.5, 31.0), 30.2)
+        )
+        assertFalse(
+            "NaN element in frameDevs must be rejected",
+            detector.passesIntonationStabilityGate(listOf(30.0, Double.NaN, 31.0, 29.5, 30.0), 30.0)
+        )
+        assertFalse(
+            "Infinite element in frameDevs must be rejected",
+            detector.passesIntonationStabilityGate(listOf(30.0, Double.POSITIVE_INFINITY, 31.0, 29.5), 30.0)
+        )
+        assertFalse(
+            "Non-finite devCents must be rejected",
+            detector.passesIntonationStabilityGate(listOf(30.0, 31.0, 29.0, 30.5), Double.NaN)
+        )
+    }
+
+    @Test
+    fun `measureOdfSpreadMs safely returns zero when hopSec is non-positive or non-finite`() {
+        val detector = RhythmDeviationDetector()
+        val odf = floatArrayOf(0.0f, 0.5f, 1.0f, 0.8f, 0.4f, 0.0f)
+
+        assertEquals(0.0, detector.measureOdfSpreadMs(odf, 0.0, 0.0, 0.1, 0.2f)!!, 1e-9)
+        assertEquals(0.0, detector.measureOdfSpreadMs(odf, -0.01, 0.0, 0.1, 0.2f)!!, 1e-9)
+        assertEquals(0.0, detector.measureOdfSpreadMs(odf, Double.NaN, 0.0, 0.1, 0.2f)!!, 1e-9)
+        assertEquals(0.0, detector.measureOdfSpreadMs(odf, Double.POSITIVE_INFINITY, 0.0, 0.1, 0.2f)!!, 1e-9)
+    }
 }

@@ -824,7 +824,7 @@ class HarmonyDeviationDetector {
         )
     }
 
-    private fun passesNeighborBleedCheck(
+    internal fun passesNeighborBleedCheck(
         obsCents: Double,
         obsMidiInt: Int,
         obsMidiFloat: Double,
@@ -902,6 +902,7 @@ class HarmonyDeviationDetector {
             }
         }
         val bfRefDir = max(bfMaxExpectedDir, bfMaxDir * 0.5f)
+        if (bfMaxSal <= 1e-5f || bfRefDir <= 1e-6f) return false
         val bfPeakLo = (bin - 2).coerceAtLeast(0)
         val bfPeakHi = (bin + 2).coerceAtMost(PitchSalienceExtractor.NUM_CENT_BINS - 1)
         var bfCandSal = 0f
@@ -945,11 +946,12 @@ class HarmonyDeviationDetector {
         return devs
     }
 
-    private fun passesIntonationStabilityGate(
+    internal fun passesIntonationStabilityGate(
         frameDevs: List<Double>,
         devCents: Double
     ): Boolean {
-        if (frameDevs.size < MIN_INTONATION_ACTIVE_FRAMES) return false
+        if (!devCents.isFinite() || frameDevs.size < MIN_INTONATION_ACTIVE_FRAMES) return false
+        if (frameDevs.any { !it.isFinite() }) return false
         val sorted = frameDevs.sorted()
         val n = sorted.size
         val med = sorted[n / 2]

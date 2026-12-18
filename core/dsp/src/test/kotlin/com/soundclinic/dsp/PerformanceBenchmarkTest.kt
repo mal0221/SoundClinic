@@ -158,8 +158,52 @@ class PerformanceBenchmarkTest {
             totalExtractorBytes <= 25L * 1024L * 1024L
         )
 
-        // 2. Benchmark end-to-end analyzeWithScore (< 10,000 ms)
+        // 2. Tiny 1-second JIT warmup before timing the full 300-second pipeline
         val analyzer = SoundClinicAnalyzer()
+        val warmupDur = 1.0
+        val warmupChord = chords[0]
+        val warmupMeasure = MeasureInfo(
+            number = 1,
+            startSec = 0.0,
+            durationSec = warmupDur,
+            timeSignature = TimeSignature(4, 4),
+            tempoBpm = 240.0
+        )
+        val warmupPartMap = LinkedHashMap<Int, List<String>>()
+        val warmupNotes = ArrayList<NoteEvent>(4)
+        for (v in 0 until 4) {
+            warmupNotes.add(NoteEvent(partIds[v], 1, 0.0, 0.0, warmupDur, warmupChord[v]))
+            warmupPartMap[warmupChord[v]] = listOf(partIds[v])
+        }
+        val warmupFrames = (0 until 10).map { f ->
+            ScoreTimelineFrame(
+                timeSec = f * hopSec,
+                measureNumber = 1,
+                beatInMeasure = (f * hopSec) / (warmupDur / 4.0),
+                chroma = chromas[0],
+                activeMidiPitches = warmupChord,
+                isAllRest = false
+            )
+        }
+        val warmupScore = ScoreDocument(
+            title = "JIT Warmup",
+            format = ScoreFormat.MUSIC_XML,
+            parts = parts,
+            measures = listOf(warmupMeasure),
+            notes = warmupNotes,
+            totalDurationSec = warmupDur
+        )
+        val warmupTimeline = ScoreReferenceTimeline(
+            hopSec = hopSec,
+            frames = warmupFrames,
+            chordSlices = listOf(ChordSlice(0.0, warmupDur, 1, 0.0, warmupChord, warmupPartMap)),
+            onsetTimesSec = doubleArrayOf(0.0),
+            measureOnsetTimesSec = mapOf(1 to 0.0)
+        )
+        val warmupAudio = AudioBuffer(wavetables[0].copyOf(sr), sr, "warmup_1s.wav")
+        analyzer.analyzeWithScore(warmupAudio, warmupScore, warmupTimeline)
+
+        // 3. Benchmark end-to-end analyzeWithScore (< 10,000 ms)
         val startNs = System.nanoTime()
         val report = analyzer.analyzeWithScore(audio, score, timeline)
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L

@@ -386,6 +386,7 @@ class RhythmDeviationDetector {
         wEndSec: Double,
         minPeak: Float
     ): Double? {
+        if (!hopSec.isFinite() || hopSec <= 0.0) return 0.0
         if (odf.isEmpty() || wEndSec <= wStartSec) return null
         val fLo = (wStartSec / hopSec).toInt().coerceIn(0, odf.size - 1)
         val fHi = (wEndSec / hopSec).toInt().coerceIn(fLo, odf.size - 1)

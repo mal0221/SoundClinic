@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Precision 3-line musical / pitch calibration staff -->
+    <path
+        android:fillColor="#C8C8D0"
+        android:pathData="M26,41.55 H82 V42.45 H26 Z M26,53.55 H82 V54.45 H26 Z M26,65.55 H82 V66.45 H26 Z" />
+
+    <!-- Bold Swiss Ink (#111111) choral acoustic bars (symmetric harmonic envelope) -->
+    <path
+        android:fillColor="#111111"
+        android:pathData="M30.5,44 H35.5 V64 H30.5 Z" />
+    <path
+        android:fillColor="#111111"
+        android:pathData="M41,37 H46 V71 H41 Z" />
+    <path
+        android:fillColor="#111111"
+        android:pathData="M62,37 H67 V71 H62 Z" />
+    <path
+        android:fillColor="#111111"
+        android:pathData="M72.5,44 H77.5 V64 H72.5 Z" />
+
+    <!-- Razor-sharp Swiss Red (#E4002B) vertical pitch reference indicator -->
+    <path
+        android:fillColor="#E4002B"
+        android:pathData="M52,28 H56 V80 H52 Z" />
+</vector>
