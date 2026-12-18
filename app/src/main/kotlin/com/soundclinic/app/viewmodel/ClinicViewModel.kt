@@ -10,8 +10,10 @@ import androidx.lifecycle.viewModelScope
 import com.soundclinic.app.audio.AbAudioPlayer
 import com.soundclinic.app.audio.AudioFormatRegistry
 import com.soundclinic.app.audio.InAppAudioRecorder
+import com.soundclinic.app.audio.PitchPipeEngine
 import com.soundclinic.app.audio.PlaybackSource
 import com.soundclinic.app.audio.UniversalAudioDecoder
+import com.soundclinic.app.data.ClinicReportExporter
 import com.soundclinic.app.data.SessionHistoryRepository
 import com.soundclinic.app.data.TakeComparisonEngine
 import com.soundclinic.app.pdf.PdfBitmapRepository
@@ -23,6 +25,7 @@ import com.soundclinic.app.ui.state.ClinicUiState
 import com.soundclinic.app.ui.state.FeedbackFilterState
 import com.soundclinic.app.ui.state.FeedbackTab
 import com.soundclinic.app.ui.state.ImportedScoreSummary
+import com.soundclinic.app.ui.state.PitchPipeUiState
 import com.soundclinic.app.ui.state.PlaybackSourceUi
 import com.soundclinic.model.AnalysisProgress
 import com.soundclinic.model.AnalysisReport
@@ -72,6 +75,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     // Dedicated background IO/Default scopes prevent blocking audio read/write loops on Main.
     private val recorder = InAppAudioRecorder()
     private val player = AbAudioPlayer()
+    private val pitchPipe = PitchPipeEngine()
     private val pdfRepository = PdfBitmapRepository()
     private val analysisCoordinator = AnalysisCoordinator()
     private val sessionRepository = SessionHistoryRepository(File(appContext.filesDir, SESSIONS_SUBDIR))
@@ -115,10 +119,12 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     private var playbackPrepJob: Job? = null
     private var historyLoadJob: Job? = null
     private var sessionOpenJob: Job? = null
+    private var exportJob: Job? = null
 
     init {
         observeRecorderState()
         observePlayerState()
+        observePitchPipeState()
         refreshSampleAvailability()
         refreshSessionHistory()
     }
@@ -131,7 +137,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         onPickScore: () -> Unit,
         onPickPdf: () -> Unit,
         onPickAudio: () -> Unit,
-        onRequestRecordPermission: () -> Unit
+        onRequestRecordPermission: () -> Unit,
+        onShareReport: () -> Unit = {}
     ): ClinicUiCallbacks = ClinicUiCallbacks(
         onPickScore = onPickScore,
         onPickPdf = onPickPdf,
@@ -153,7 +160,13 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         onDismissSelection = ::dismissSelection,
         onTogglePlayPause = ::togglePlayPause,
         onSelectPlaybackSource = ::selectPlaybackSource,
-        onSelectSoloPart = ::selectSoloPart,
+        onToggleReferencePart = ::toggleReferencePart,
+        onClearReferenceParts = ::clearReferenceParts,
+        onSelectPlaybackSpeed = ::selectPlaybackSpeed,
+        onPlayPitchPipeNote = ::playPitchPipeNote,
+        onPlayOpeningChord = ::playOpeningChord,
+        onStopPitchPipe = ::stopPitchPipe,
+        onShareReport = onShareReport,
         onSelectPdfPage = ::selectPdfPage,
         onOpenSession = ::openSession,
         onDeleteSession = ::deleteSession,
@@ -581,6 +594,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             showError("録音を開始するにはマイク権限が必要です。")
             return
         }
+        pitchPipe.stop()
         stopAndResetPlayback()
         val outputDir = File(appContext.cacheDir, RECORDINGS_SUBDIR)
         viewModelScope.launch {
@@ -835,6 +849,9 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        sessionOpenJob?.cancel()
+        sessionOpenJob = null
+        pitchPipe.stop()
         stopAndResetPlayback()
         val runId = analysisRunId.incrementAndGet()
 
@@ -936,7 +953,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                                 PlaybackSourceUi.RECORDING
                             },
                             currentSec = 0.0,
-                            soloPartId = null
+                            selectedPartIds = emptySet()
                         ),
                         errorMessageJa = null
                     )
@@ -975,6 +992,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun navigateHome() {
+        sessionOpenJob?.cancel()
+        sessionOpenJob = null
         stopAndResetPlayback()
         _uiState.update {
             it.copy(
@@ -983,6 +1002,106 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 selectedIssueId = null
             )
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Pitch Pipe & Opening-Chord Sounder
+    // -------------------------------------------------------------------------
+
+    fun playPitchPipeNote(midiPitch: Int) {
+        if (midiPitch !in 0..127) return
+        stopAndResetPlayback()
+        pitchPipe.playNote(midiPitch)
+    }
+
+    fun playOpeningChord() {
+        val scoreDoc = _uiState.value.scoreDocument
+        if (scoreDoc == null) {
+            showError("曲頭和音を鳴らすには楽譜を読み込んでください。")
+            return
+        }
+        val chordPitches = PitchPipeEngine.extractOpeningChordPitches(scoreDoc)
+        if (chordPitches.isEmpty()) {
+            showError("楽譜から曲頭の和音を抽出できませんでした。")
+            return
+        }
+        stopAndResetPlayback()
+        pitchPipe.playChord(chordPitches)
+    }
+
+    fun stopPitchPipe() {
+        pitchPipe.stop()
+    }
+
+    // -------------------------------------------------------------------------
+    // Shareable Report Export
+    // -------------------------------------------------------------------------
+
+    data class ExportedClinicReport(
+        val title: String,
+        val markdownText: String,
+        val markdownFile: File,
+        val htmlFile: File
+    )
+
+    fun exportCurrentReportForShare(onReady: (ExportedClinicReport) -> Unit) {
+        val state = _uiState.value
+        val report = state.report
+        if (report == null) {
+            showError("共有できる診断レポートがありません。")
+            return
+        }
+        val effectiveScore = if (state.isArchivedReport) null else state.scoreDocument
+        exportJob?.cancel()
+        exportJob = viewModelScope.launch {
+            try {
+                val exported = withContext(Dispatchers.IO) {
+                    val nowMs = System.currentTimeMillis()
+                    val healthScore = RehearsalScoreCalculator.compute(report)
+                    val markdownText = ClinicReportExporter.toMarkdown(
+                        report = report,
+                        score = effectiveScore,
+                        healthScore = healthScore,
+                        exportedAtEpochMs = nowMs
+                    )
+                    val htmlText = ClinicReportExporter.toSwissHtml(
+                        report = report,
+                        score = effectiveScore,
+                        healthScore = healthScore,
+                        exportedAtEpochMs = nowMs
+                    )
+                    val exportDir = File(appContext.cacheDir, EXPORTS_SUBDIR)
+                    if (!exportDir.exists()) {
+                        exportDir.mkdirs()
+                    }
+                    val baseName = ClinicReportExporter.buildSafeExportBaseName(report)
+                    val mdFile = File(exportDir, "$baseName.md")
+                    val htmlFile = File(exportDir, "$baseName.html")
+                    mdFile.writeText(markdownText, Charsets.UTF_8)
+                    htmlFile.writeText(htmlText, Charsets.UTF_8)
+                    val displayTitle = report.scoreTitle.ifBlank {
+                        effectiveScore?.title?.ifBlank { null }
+                            ?: report.audioFileName.ifBlank { "診断レポート" }
+                    }
+                    ExportedClinicReport(
+                        title = displayTitle,
+                        markdownText = markdownText,
+                        markdownFile = mdFile,
+                        htmlFile = htmlFile
+                    )
+                }
+                coroutineContext.ensureActive()
+                onReady(exported)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showError("診断レポートの出力に失敗しました: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun reportShareError(messageJa: String) {
+        showError(messageJa)
     }
 
     // -------------------------------------------------------------------------
@@ -1002,12 +1121,16 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         sessionOpenJob?.cancel()
         sessionOpenJob = viewModelScope.launch {
             val loadedReport = runCatching { sessionRepository.loadReport(sessionId) }.getOrNull()
+            coroutineContext.ensureActive()
+            if (isAnalysisRunning()) return@launch
             if (loadedReport == null) {
                 showError("保存された診断レポートを読み込めませんでした。")
                 return@launch
             }
             val summaries = runCatching { sessionRepository.listSummaries() }
                 .getOrElse { _uiState.value.sessionHistory }
+            coroutineContext.ensureActive()
+            if (isAnalysisRunning()) return@launch
             val openedSummary = summaries.firstOrNull { it.id == sessionId }
             val healthScore = RehearsalScoreCalculator.compute(loadedReport).overallScore
             val comparison = TakeComparisonEngine.compare(
@@ -1022,6 +1145,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 FeedbackTab.ISSUE_LIST
             }
 
+            coroutineContext.ensureActive()
+            if (isAnalysisRunning()) return@launch
             stopAndResetPlayback()
             _uiState.update { current ->
                 current.copy(
@@ -1037,7 +1162,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     playback = current.playback.copy(
                         isPlaying = false,
                         currentSec = 0.0,
-                        soloPartId = null
+                        selectedPartIds = emptySet()
                     ),
                     errorMessageJa = null
                 )
@@ -1061,6 +1186,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     fun selectFeedbackTab(tab: FeedbackTab) {
         _uiState.update { it.copy(activeFeedbackTab = tab) }
         if (tab == FeedbackTab.PDF_OVERLAY &&
+            !_uiState.value.isArchivedReport &&
             _uiState.value.pdfTotalPages > 0 &&
             _uiState.value.pdfPageBitmap == null
         ) {
@@ -1109,6 +1235,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectPdfPage(pageIndex: Int) {
+        if (_uiState.value.isArchivedReport) return
         val totalPages = pdfRepository.pageCount
         if (totalPages <= 0) return
         val clamped = pageIndex.coerceIn(0, totalPages - 1)
@@ -1160,13 +1287,40 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun selectSoloPart(partId: String?) {
+    fun toggleReferencePart(partId: String) {
         val wasActive = _uiState.value.playback.isPlaying || playbackPrepJob?.isActive == true
         _uiState.update { current ->
-            current.copy(playback = current.playback.copy(soloPartId = partId))
+            val currentSet = current.playback.selectedPartIds
+            val nextSet = if (partId in currentSet) currentSet - partId else currentSet + partId
+            current.copy(playback = current.playback.copy(selectedPartIds = nextSet))
         }
         if (wasActive) {
             startPlaybackForCurrentSelection()
+        }
+    }
+
+    fun clearReferenceParts() {
+        val wasActive = _uiState.value.playback.isPlaying || playbackPrepJob?.isActive == true
+        if (_uiState.value.playback.selectedPartIds.isEmpty()) return
+        _uiState.update { current ->
+            current.copy(playback = current.playback.copy(selectedPartIds = emptySet()))
+        }
+        if (wasActive) {
+            startPlaybackForCurrentSelection()
+        }
+    }
+
+    fun selectPlaybackSpeed(speed: Float) {
+        val safeSpeed = if (speed.isFinite()) {
+            speed.coerceIn(AbAudioPlayer.MIN_SPEED, AbAudioPlayer.MAX_SPEED)
+        } else {
+            AbAudioPlayer.DEFAULT_SPEED
+        }
+        synchronized(playbackLaunchLock) {
+            _uiState.update { current ->
+                current.copy(playback = current.playback.copy(speed = safeSpeed))
+            }
+            player.setSpeed(safeSpeed)
         }
     }
 
@@ -1187,8 +1341,10 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         playbackPrepJob?.cancel()
         historyLoadJob?.cancel()
         sessionOpenJob?.cancel()
+        exportJob?.cancel()
         recorder.release()
         player.release()
+        pitchPipe.release()
         // Close native PdfRenderer off the Main thread without blocking ViewModel teardown.
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             pdfOpMutex.withLock {
@@ -1242,7 +1398,23 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                         playback = current.playback.copy(
                             isPlaying = playState.isPlaying,
                             source = playState.mode.toUiSource(),
-                            currentSec = scoreCursorSec
+                            currentSec = scoreCursorSec,
+                            speed = playState.speed
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observePitchPipeState() {
+        viewModelScope.launch {
+            pitchPipe.state.collect { pipeState ->
+                _uiState.update { current ->
+                    current.copy(
+                        pitchPipe = PitchPipeUiState(
+                            activeMidiPitches = pipeState.activeMidiPitches,
+                            isPlaying = pipeState.isPlaying
                         )
                     )
                 }
@@ -1288,7 +1460,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val soloPartId = state.playback.soloPartId
+        val selectedPartIds = state.playback.selectedPartIds
+        pitchPipe.stop()
 
         val sessionId = synchronized(playbackLaunchLock) {
             playbackPrepJob?.cancel()
@@ -1297,13 +1470,12 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         playbackPrepJob = viewModelScope.launch(Dispatchers.Default) {
             try {
                 val referenceSamples = if (scoreDoc != null && window.scoreEndSec > window.scoreStartSec) {
-                    val soloSet = soloPartId?.let { setOf(it) } ?: emptySet()
                     ReferenceAudioSynthesizer.synthesizeSnippet(
                         score = scoreDoc,
                         startSec = window.scoreStartSec,
                         endSec = window.scoreEndSec,
                         sampleRate = REFERENCE_SAMPLE_RATE,
-                        soloPartIds = soloSet
+                        soloPartIds = selectedPartIds
                     )
                 } else {
                     FloatArray(0)
@@ -1317,6 +1489,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                         } else {
                             PlaybackSourceUi.RECORDING
                         }
+                        val currentSpeed = _uiState.value.playback.speed
                         activePlaybackWindow = window
                         player.playSegment(
                             recordingSamples = audio16k.samples,
@@ -1326,7 +1499,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                             startSec = window.audioStartSec,
                             endSec = window.audioEndSec,
                             initialMode = currentPlaybackSource.toAudioSource(),
-                            loop = true
+                            loop = true,
+                            playbackSpeed = currentSpeed
                         )
                     }
                 }
@@ -1341,6 +1515,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun syncPdfPageForMeasure(measureNumber: Int) {
+        if (_uiState.value.isArchivedReport) return
         val totalPages = pdfRepository.pageCount
         if (totalPages <= 0) return
         val targetPage = _uiState.value.report
@@ -1555,6 +1730,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         private const val PDF_RENDER_TARGET_WIDTH_PX: Int = 1080
         private const val REFERENCE_SAMPLE_RATE: Int = 22_050
         private const val RECORDINGS_SUBDIR: String = "recordings"
+        private const val EXPORTS_SUBDIR: String = "exports"
         private const val SESSIONS_SUBDIR: String = "sessions"
         private const val SAMPLES_DIR_NAME: String = "samples"
         private const val SHARED_DOWNLOAD_SAMPLES_NAME: String = "SoundClinicSamples"

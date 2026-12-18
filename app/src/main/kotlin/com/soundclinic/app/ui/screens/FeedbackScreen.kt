@@ -98,6 +98,18 @@ fun FeedbackScreen(
         if (effectiveMeasureNumber == null) null
         else report?.measureDiagnostics?.firstOrNull { it.measureNumber == effectiveMeasureNumber }
     }
+    val selectedMeasurePreferFlats = remember(effectiveScoreDoc, effectiveMeasureNumber) {
+        if (effectiveMeasureNumber == null) {
+            false
+        } else {
+            val fifths = effectiveScoreDoc?.measures
+                ?.firstOrNull { it.number == effectiveMeasureNumber }
+                ?.keyFifths
+                ?: effectiveScoreDoc?.measures?.firstOrNull()?.keyFifths
+                ?: 0
+            fifths < 0
+        }
+    }
 
     Column(
         modifier = modifier
@@ -154,6 +166,25 @@ fun FeedbackScreen(
                             color = SwissColors.InkSecondary
                         )
                     }
+                }
+            }
+
+            if (report != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .border(1.dp, SwissColors.Ink)
+                        .background(SwissColors.White)
+                        .clickable(onClick = callbacks.onShareReport)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "共有",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = SwissColors.Ink,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -252,14 +283,19 @@ fun FeedbackScreen(
                 FeedbackTab.PDF_OVERLAY -> {
                     PdfOverlayViewer(
                         pageBitmap = effectivePdfBitmap,
-                        currentPage = state.pdfCurrentPage,
+                        currentPage = if (state.isArchivedReport) 0 else state.pdfCurrentPage,
                         totalPages = effectivePdfTotalPages,
-                        pageLayouts = report?.pageLayouts.orEmpty(),
+                        pageLayouts = if (state.isArchivedReport) emptyList() else report?.pageLayouts.orEmpty(),
                         issues = filteredIssues,
                         selectedMeasureNumber = effectiveMeasureNumber,
-                        onSelectPage = callbacks.onSelectPdfPage,
+                        onSelectPage = { page ->
+                            if (!state.isArchivedReport) {
+                                callbacks.onSelectPdfPage(page)
+                            }
+                        },
                         onSelectMeasure = callbacks.onSelectMeasure,
-                        onPickPdf = callbacks.onPickPdf
+                        onPickPdf = if (state.isArchivedReport) null else callbacks.onPickPdf,
+                        isArchivedReport = state.isArchivedReport
                     )
                 }
 
@@ -328,11 +364,14 @@ fun FeedbackScreen(
                 hasScoreReference = effectiveScoreDoc != null,
                 playback = state.playback,
                 playbackAvailable = !state.isArchivedReport,
+                preferFlats = selectedMeasurePreferFlats,
                 onSelectIssue = callbacks.onSelectIssue,
                 onDismiss = callbacks.onDismissSelection,
                 onTogglePlayPause = callbacks.onTogglePlayPause,
                 onSelectPlaybackSource = callbacks.onSelectPlaybackSource,
-                onSelectSoloPart = callbacks.onSelectSoloPart
+                onToggleReferencePart = callbacks.onToggleReferencePart,
+                onClearReferenceParts = callbacks.onClearReferenceParts,
+                onSelectPlaybackSpeed = callbacks.onSelectPlaybackSpeed
             )
         }
     }

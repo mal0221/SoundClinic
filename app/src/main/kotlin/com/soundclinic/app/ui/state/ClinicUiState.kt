@@ -57,12 +57,19 @@ data class RecorderUiState(
     val hasPermission: Boolean = false
 )
 
+/** Live state of the built-in Swiss vocal pitch pipe & opening-chord sounder. */
+data class PitchPipeUiState(
+    val activeMidiPitches: List<Int> = emptyList(),
+    val isPlaying: Boolean = false
+)
+
 /** Playback state shared between the score playhead and MeasureDetailSheet A/B controls. */
 data class PlaybackUiState(
     val isPlaying: Boolean = false,
     val source: PlaybackSourceUi = PlaybackSourceUi.RECORDING,
     val currentSec: Double = 0.0,
-    val soloPartId: String? = null
+    val selectedPartIds: Set<String> = emptySet(),
+    val speed: Float = 1.0f
 )
 
 /**
@@ -75,6 +82,7 @@ data class ClinicUiState(
     val scoreDocument: ScoreDocument? = null,
     val audioSummary: AudioSourceSummary? = null,
     val recorder: RecorderUiState = RecorderUiState(),
+    val pitchPipe: PitchPipeUiState = PitchPipeUiState(),
     val analysisConfig: AnalysisConfig = AnalysisConfig(),
     val analysisProgress: AnalysisProgress? = null,
     val report: AnalysisReport? = null,
@@ -121,7 +129,13 @@ data class ClinicUiCallbacks(
     val onDismissSelection: () -> Unit = {},
     val onTogglePlayPause: () -> Unit = {},
     val onSelectPlaybackSource: (PlaybackSourceUi) -> Unit = {},
-    val onSelectSoloPart: (String?) -> Unit = {},
+    val onToggleReferencePart: (String) -> Unit = {},
+    val onClearReferenceParts: () -> Unit = {},
+    val onSelectPlaybackSpeed: (Float) -> Unit = {},
+    val onPlayPitchPipeNote: (Int) -> Unit = {},
+    val onPlayOpeningChord: () -> Unit = {},
+    val onStopPitchPipe: () -> Unit = {},
+    val onShareReport: () -> Unit = {},
     val onSelectPdfPage: (Int) -> Unit = {},
     val onOpenSession: (String) -> Unit = {},
     val onDeleteSession: (String) -> Unit = {},

@@ -21,6 +21,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -40,10 +44,12 @@ import com.soundclinic.app.ui.state.ClinicFormatters
 import com.soundclinic.app.ui.state.ClinicUiCallbacks
 import com.soundclinic.app.ui.state.ClinicUiState
 import com.soundclinic.app.ui.state.ImportedScoreSummary
+import com.soundclinic.app.ui.state.PitchPipeUiState
 import com.soundclinic.app.ui.state.RecorderUiState
 import com.soundclinic.app.ui.theme.SwissColors
 import com.soundclinic.app.ui.theme.tabular
 import com.soundclinic.model.AnalysisMode
+import com.soundclinic.model.MusicTheoryUtil
 
 /**
  * Swiss International Typographic Style Home screen with 4 asymmetric architectural bands:
@@ -161,6 +167,8 @@ fun HomeScreen(
                 AudioAndRecorderBandContent(
                     audioSummary = state.audioSummary,
                     recorder = state.recorder,
+                    pitchPipe = state.pitchPipe,
+                    hasLoadedScore = state.scoreDocument != null,
                     onPickAudio = callbacks.onPickAudio,
                     onClearAudio = callbacks.onClearAudio,
                     onStartRecording = {
@@ -170,7 +178,10 @@ fun HomeScreen(
                             callbacks.onRequestRecordPermission()
                         }
                     },
-                    onStopRecording = callbacks.onStopRecording
+                    onStopRecording = callbacks.onStopRecording,
+                    onPlayPitchPipeNote = callbacks.onPlayPitchPipeNote,
+                    onPlayOpeningChord = callbacks.onPlayOpeningChord,
+                    onStopPitchPipe = callbacks.onStopPitchPipe
                 )
             }
 
@@ -426,10 +437,15 @@ private fun ScoreBandContent(
 private fun AudioAndRecorderBandContent(
     audioSummary: AudioSourceSummary?,
     recorder: RecorderUiState,
+    pitchPipe: PitchPipeUiState,
+    hasLoadedScore: Boolean,
     onPickAudio: () -> Unit,
     onClearAudio: () -> Unit,
     onStartRecording: () -> Unit,
-    onStopRecording: () -> Unit
+    onStopRecording: () -> Unit,
+    onPlayPitchPipeNote: (Int) -> Unit,
+    onPlayOpeningChord: () -> Unit,
+    onStopPitchPipe: () -> Unit
 ) {
     if (audioSummary != null && !recorder.isRecording) {
         Row(
@@ -538,6 +554,212 @@ private fun AudioAndRecorderBandContent(
                 .fillMaxWidth()
                 .height(36.dp)
         )
+    }
+
+    // Swiss Vocal Pitch Pipe & Opening-Chord Sounder Strip
+    SwissPitchPipeStrip(
+        pitchPipe = pitchPipe,
+        hasLoadedScore = hasLoadedScore,
+        enabled = !recorder.isRecording,
+        onPlayNote = onPlayPitchPipeNote,
+        onPlayOpeningChord = onPlayOpeningChord,
+        onStop = onStopPitchPipe
+    )
+}
+
+private val PITCH_PIPE_ROW_1: List<Pair<Int, String>> = listOf(
+    60 to "C",
+    61 to "D♭",
+    62 to "D",
+    63 to "E♭",
+    64 to "E",
+    65 to "F"
+)
+
+private val PITCH_PIPE_ROW_2: List<Pair<Int, String>> = listOf(
+    66 to "G♭",
+    67 to "G",
+    68 to "A♭",
+    69 to "A",
+    70 to "B♭",
+    71 to "B"
+)
+
+@Composable
+private fun SwissPitchPipeStrip(
+    pitchPipe: PitchPipeUiState,
+    hasLoadedScore: Boolean,
+    enabled: Boolean,
+    onPlayNote: (Int) -> Unit,
+    onPlayOpeningChord: () -> Unit,
+    onStop: () -> Unit
+) {
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    val activePitchClasses = if (pitchPipe.isPlaying) {
+        pitchPipe.activeMidiPitches.map { it % 12 }.toSet()
+    } else {
+        emptySet()
+    }
+    val activeNotesText = if (pitchPipe.isPlaying && pitchPipe.activeMidiPitches.isNotEmpty()) {
+        pitchPipe.activeMidiPitches.joinToString(" ") { MusicTheoryUtil.midiToNoteName(it, preferFlats = true) }
+    } else {
+        "C4–B4"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, if (pitchPipe.isPlaying) SwissColors.SwissRed else SwissColors.Hairline)
+            .background(SwissColors.NeutralSurface)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "音取りピッチパイプ",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink,
+                    maxLines = 1
+                )
+                Text(
+                    text = activeNotesText,
+                    style = MaterialTheme.typography.labelSmall.tabular().copy(
+                        fontWeight = if (pitchPipe.isPlaying) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = if (pitchPipe.isPlaying) SwissColors.SwissRed else SwissColors.InkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (hasLoadedScore) {
+                    Box(
+                        modifier = Modifier
+                            .border(1.dp, if (enabled) SwissColors.SwissRed else SwissColors.Hairline)
+                            .background(SwissColors.White)
+                            .clickable(enabled = enabled, onClick = onPlayOpeningChord)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "曲頭和音",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (enabled) SwissColors.SwissRed else SwissColors.InkMuted,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (pitchPipe.isPlaying) {
+                    Box(
+                        modifier = Modifier
+                            .background(SwissColors.SwissRed)
+                            .clickable(onClick = onStop)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "停止",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = SwissColors.White,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Text(
+                    text = if (expanded) "閉じる" else "開く",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SwissColors.InkSecondary,
+                    modifier = Modifier
+                        .clickable { expanded = !expanded }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, SwissColors.Ink)
+                    .background(SwissColors.White)
+            ) {
+                PitchPipeKeyRow(
+                    keys = PITCH_PIPE_ROW_1,
+                    activeMidiPitches = if (pitchPipe.isPlaying) pitchPipe.activeMidiPitches else emptyList(),
+                    activePitchClasses = activePitchClasses,
+                    enabled = enabled,
+                    onPlayNote = onPlayNote
+                )
+                SwissHairlineDivider(color = SwissColors.Ink)
+                PitchPipeKeyRow(
+                    keys = PITCH_PIPE_ROW_2,
+                    activeMidiPitches = if (pitchPipe.isPlaying) pitchPipe.activeMidiPitches else emptyList(),
+                    activePitchClasses = activePitchClasses,
+                    enabled = enabled,
+                    onPlayNote = onPlayNote
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PitchPipeKeyRow(
+    keys: List<Pair<Int, String>>,
+    activeMidiPitches: List<Int>,
+    activePitchClasses: Set<Int>,
+    enabled: Boolean,
+    onPlayNote: (Int) -> Unit
+) {
+    Row(modifier = Modifier.fillMaxWidth()) {
+        keys.forEachIndexed { index, (midi, label) ->
+            val isActive = midi in activeMidiPitches ||
+                (activeMidiPitches.size > 1 && (midi % 12) in activePitchClasses)
+            if (index > 0) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(34.dp)
+                        .background(SwissColors.Hairline)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .background(if (isActive) SwissColors.SwissRed else SwissColors.White)
+                    .clickable(enabled = enabled) { onPlayNote(midi) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.tabular().copy(
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = when {
+                        !enabled -> SwissColors.InkMuted
+                        isActive -> SwissColors.White
+                        else -> SwissColors.Ink
+                    },
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 package com.soundclinic.app
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -15,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.soundclinic.app.ui.SoundClinicApp
 import com.soundclinic.app.ui.theme.SoundClinicTheme
 import com.soundclinic.app.viewmodel.ClinicViewModel
@@ -93,6 +95,11 @@ class MainActivity : ComponentActivity() {
                         } else {
                             recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
+                    },
+                    onShareReport = {
+                        viewModel.exportCurrentReportForShare { exported ->
+                            launchReportShareChooser(exported)
+                        }
                     }
                 )
             }
@@ -132,6 +139,27 @@ class MainActivity : ComponentActivity() {
 
     private fun syncRecordPermissionState() {
         viewModel.updateRecordPermission(hasRecordAudioPermission())
+    }
+
+    private fun launchReportShareChooser(exported: ClinicViewModel.ExportedClinicReport) {
+        runCatching {
+            val authority = "${applicationContext.packageName}.fileprovider"
+            val htmlUri = FileProvider.getUriForFile(this, authority, exported.htmlFile)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/html"
+                putExtra(Intent.EXTRA_SUBJECT, "SoundClinic 診断レポート: ${exported.title}")
+                putExtra(Intent.EXTRA_TEXT, exported.markdownText)
+                putExtra(Intent.EXTRA_STREAM, htmlUri)
+                clipData = ClipData.newUri(contentResolver, "SoundClinic Report", htmlUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(sendIntent, "診断レポートを共有")
+            startActivity(chooser)
+        }.onFailure { err ->
+            viewModel.reportShareError(
+                "共有メニューを起動できませんでした: ${err.message ?: err.javaClass.simpleName}"
+            )
+        }
     }
 
     private fun handleLaunchExtras() {
