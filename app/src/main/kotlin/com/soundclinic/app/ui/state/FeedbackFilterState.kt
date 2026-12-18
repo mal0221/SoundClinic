@@ -81,6 +81,25 @@ fun filterIssues(
 )
 
 /**
+ * Selects the preferred issue to highlight when tapping [measureNumber]:
+ * prefers the first deterministically sorted issue matching [filterState] and [resolvedIssueIds],
+ * falling back to the first unfiltered issue in [measureNumber] if none match the active filter.
+ */
+fun selectPreferredIssueForMeasure(
+    issues: List<ClinicIssue>,
+    measureNumber: Int,
+    filterState: FeedbackFilterState,
+    resolvedIssueIds: Set<String> = emptySet()
+): ClinicIssue? {
+    val filteredMatch = filterIssues(
+        issues = issues,
+        filterState = filterState,
+        resolvedIssueIds = resolvedIssueIds
+    ).firstOrNull { it.measureNumber == measureNumber }
+    return filteredMatch ?: issues.firstOrNull { it.measureNumber == measureNumber }
+}
+
+/**
  * Collects distinct attributed part names appearing in [issues] in stable display order.
  */
 fun extractAttributedPartNames(issues: List<ClinicIssue>): List<String> {

@@ -27,6 +27,7 @@ import com.soundclinic.app.ui.state.FeedbackTab
 import com.soundclinic.app.ui.state.ImportedScoreSummary
 import com.soundclinic.app.ui.state.PitchPipeUiState
 import com.soundclinic.app.ui.state.PlaybackSourceUi
+import com.soundclinic.app.ui.state.selectPreferredIssueForMeasure
 import com.soundclinic.model.AnalysisConfig
 import com.soundclinic.model.AnalysisProgress
 import com.soundclinic.model.AnalysisReport
@@ -641,7 +642,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             if (completed && isActive && gen == countInGeneration.get() && !isAnalysisRunning()) {
-                beginRecordingImmediately()
+                beginRecordingImmediately(expectedCountInGen = gen)
             }
         }
         countInJob = job
@@ -652,8 +653,10 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun beginRecordingImmediately() {
-        if (isAnalysisRunning()) return
+    private fun beginRecordingImmediately(expectedCountInGen: Long? = null) {
+        if ((expectedCountInGen != null && expectedCountInGen != countInGeneration.get()) || isAnalysisRunning()) {
+            return
+        }
         if (_uiState.value.recorder.isRecording || isRecorderTransitioning.get()) return
         if (!_uiState.value.recorder.hasPermission) {
             showError("録音を開始するにはマイク権限が必要です。")
@@ -664,7 +667,13 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         val outputDir = File(appContext.cacheDir, RECORDINGS_SUBDIR)
         viewModelScope.launch {
             recorderMutex.withLock {
-                if (recorder.state.value.isRecording) return@withLock
+                if ((expectedCountInGen != null && expectedCountInGen != countInGeneration.get()) ||
+                    isAnalysisRunning() ||
+                    !_uiState.value.recorder.hasPermission ||
+                    recorder.state.value.isRecording
+                ) {
+                    return@withLock
+                }
                 isRecorderTransitioning.set(true)
                 try {
                     _uiState.update { it.copy(errorMessageJa = null) }
@@ -1323,10 +1332,15 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     fun selectMeasure(measureNumber: Int) {
         stopAndResetPlayback()
 
-        val report = _uiState.value.report
-        val firstIssueInMeasure = report?.issues?.firstOrNull { it.measureNumber == measureNumber }
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            val issues = current.report?.issues.orEmpty()
+            val firstIssueInMeasure = selectPreferredIssueForMeasure(
+                issues = issues,
+                measureNumber = measureNumber,
+                filterState = current.filterState,
+                resolvedIssueIds = current.resolvedIssueIds
+            )
+            current.copy(
                 selectedMeasureNumber = measureNumber,
                 selectedIssueId = firstIssueInMeasure?.id
             )

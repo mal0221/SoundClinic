@@ -9,6 +9,7 @@ import com.soundclinic.app.ui.state.ClinicFormatters
 import com.soundclinic.app.ui.state.FeedbackFilterState
 import com.soundclinic.app.ui.state.extractAttributedPartNames
 import com.soundclinic.app.ui.state.filterIssues
+import com.soundclinic.app.ui.state.selectPreferredIssueForMeasure
 import com.soundclinic.model.AttributionConfidence
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueCategory
@@ -246,6 +247,65 @@ class FeedbackFilterAndGeometryTest {
         assertEquals(
             listOf("i-1", "i-2"),
             filterIssues(issues, unresolvedFilter, resolvedIssueIds = resolved).map { it.id }
+        )
+    }
+
+    @Test
+    fun selectPreferredIssueForMeasure_prefersFilteredAndUnresolvedBeforeFallback() {
+        val issues = listOf(
+            sampleIssue(
+                id = "m10-harm-warn",
+                category = IssueCategory.HARMONY,
+                severity = IssueSeverity.WARNING,
+                measureNumber = 10,
+                beatInMeasure = 0.0,
+                attributedParts = listOf("Lead")
+            ),
+            sampleIssue(
+                id = "m10-rhythm-crit",
+                category = IssueCategory.RHYTHM,
+                type = IssueType.RHYTHM_LATE_ONSET,
+                severity = IssueSeverity.CRITICAL,
+                measureNumber = 10,
+                beatInMeasure = 1.0,
+                attributedParts = listOf("Bass"),
+                deviationCents = null,
+                deviationMs = 64.0
+            )
+        )
+
+        // With RHYTHM filter active, selecting measure 10 prefers the rhythm issue over the earlier harmony issue.
+        val rhythmSelected = selectPreferredIssueForMeasure(
+            issues = issues,
+            measureNumber = 10,
+            filterState = FeedbackFilterState(categoryFilter = IssueCategory.RHYTHM)
+        )
+        assertEquals("m10-rhythm-crit", rhythmSelected?.id)
+
+        // With unresolvedOnly active and m10-harm-warn resolved, prefers the remaining unresolved issue.
+        val unresolvedSelected = selectPreferredIssueForMeasure(
+            issues = issues,
+            measureNumber = 10,
+            filterState = FeedbackFilterState(unresolvedOnly = true),
+            resolvedIssueIds = setOf("m10-harm-warn")
+        )
+        assertEquals("m10-rhythm-crit", unresolvedSelected?.id)
+
+        // When no issue in measure 10 matches the active filter, falls back to the first unfiltered issue in m.10.
+        val fallbackSelected = selectPreferredIssueForMeasure(
+            issues = issues,
+            measureNumber = 10,
+            filterState = FeedbackFilterState(partFilter = "Tenor")
+        )
+        assertEquals("m10-harm-warn", fallbackSelected?.id)
+
+        // Non-existent measure returns null.
+        assertNull(
+            selectPreferredIssueForMeasure(
+                issues = issues,
+                measureNumber = 99,
+                filterState = FeedbackFilterState()
+            )
         )
     }
 
