@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -110,82 +111,99 @@ fun MeasureDetailSheet(
             SwissHairlineDivider(color = SwissColors.Ink, thickness = 1.5.dp)
         }
 
-        // Band 1: Pinned Top Header (`m.001 | 拍 | カテゴリ | 重大度 | 確認済 | ×` + issue pager chips)
-        Row(
+        // Band 1: Pinned Top Header
+        // Wide portrait (`>= 440dp` inner width): single-row `m.001 | 拍 | カテゴリ | 重大度 ... 確認済 | ×`
+        // Split-pane & compact phones (`< 440dp` inner width): crisp 2-line header so `重大`/`注意` never squeeze or clip
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = ClinicFormatters.formatMeasureIndex(measureNumber),
-                    style = MaterialTheme.typography.headlineSmall.tabular().copy(
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = SwissColors.Ink,
-                    maxLines = 1
-                )
-                if (activeIssue != null) {
-                    Text(
-                        text = ClinicFormatters.formatBeat(activeIssue.beatInMeasure),
-                        style = MaterialTheme.typography.labelMedium.tabular(),
-                        color = SwissColors.InkSecondary,
-                        maxLines = 1
-                    )
-                    SwissCategoryTag(category = activeIssue.category)
-                    SwissSeverityBadge(severity = activeIssue.severity)
-                }
-            }
+            val useTwoLineHeader = activeIssue != null && (isSplitPane || maxWidth < 440.dp)
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (activeIssue != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Row(
                         modifier = Modifier
-                            .border(1.dp, SwissColors.Ink)
-                            .background(if (isActiveIssueResolved) SwissColors.Ink else SwissColors.White)
-                            .clickable { onToggleIssueResolved(activeIssue.id) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CheckIcon(
-                            color = if (isActiveIssueResolved) SwissColors.White else SwissColors.Ink,
-                            size = 11.dp
-                        )
                         Text(
-                            text = if (isActiveIssueResolved) "確認済" else "確認済にする",
-                            style = MaterialTheme.typography.labelSmall.copy(
+                            text = ClinicFormatters.formatMeasureIndex(measureNumber),
+                            style = MaterialTheme.typography.headlineSmall.tabular().copy(
+                                fontSize = 24.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = if (isActiveIssueResolved) SwissColors.White else SwissColors.Ink,
+                            color = SwissColors.Ink,
                             maxLines = 1,
                             softWrap = false
                         )
+                        if (activeIssue != null && !useTwoLineHeader) {
+                            IssueHeaderMetaStrip(activeIssue = activeIssue)
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (activeIssue != null) {
+                            Row(
+                                modifier = Modifier
+                                    .testTag("detail_resolve_toggle")
+                                    .border(1.dp, SwissColors.Ink)
+                                    .background(if (isActiveIssueResolved) SwissColors.Ink else SwissColors.White)
+                                    .clickable { onToggleIssueResolved(activeIssue.id) }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                CheckIcon(
+                                    color = if (isActiveIssueResolved) SwissColors.White else SwissColors.Ink,
+                                    size = 11.dp
+                                )
+                                Text(
+                                    text = if (isActiveIssueResolved) "確認済" else "確認済にする",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = if (isActiveIssueResolved) SwissColors.White else SwissColors.Ink,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .semantics { contentDescription = "詳細を閉じる" }
+                                .border(1.dp, SwissColors.Hairline)
+                                .background(SwissColors.White)
+                                .clickable(onClick = onDismiss)
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CloseIcon(color = SwissColors.Ink, size = 12.dp)
+                        }
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .semantics { contentDescription = "詳細を閉じる" }
-                        .border(1.dp, SwissColors.Hairline)
-                        .background(SwissColors.White)
-                        .clickable(onClick = onDismiss)
-                        .padding(8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CloseIcon(color = SwissColors.Ink, size = 12.dp)
+                if (activeIssue != null && useTwoLineHeader) {
+                    IssueHeaderMetaStrip(
+                        activeIssue = activeIssue,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    )
                 }
             }
         }
@@ -398,6 +416,28 @@ fun MeasureDetailSheet(
                 onSelectPlaybackSpeed = onSelectPlaybackSpeed
             )
         }
+    }
+}
+
+@Composable
+private fun IssueHeaderMetaStrip(
+    activeIssue: ClinicIssue,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = ClinicFormatters.formatBeat(activeIssue.beatInMeasure),
+            style = MaterialTheme.typography.labelMedium.tabular(),
+            color = SwissColors.InkSecondary,
+            maxLines = 1,
+            softWrap = false
+        )
+        SwissCategoryTag(category = activeIssue.category)
+        SwissSeverityBadge(severity = activeIssue.severity)
     }
 }
 

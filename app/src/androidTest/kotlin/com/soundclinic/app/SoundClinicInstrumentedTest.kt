@@ -6,14 +6,16 @@ import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -177,10 +179,23 @@ class SoundClinicInstrumentedTest {
         }
         composeRule.onAllNodes(hasText("拍目", substring = true)).onFirst().performClick()
 
-        waitForText("確認済にする", timeoutMillis = 5_000L)
-        composeRule.onNodeWithText("確認済にする").assertIsDisplayed().performClick()
-        waitForText("確認済", timeoutMillis = 5_000L)
-        composeRule.onAllNodes(hasText("確認済") and hasClickAction()).onFirst().assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodes(hasTestTag("detail_resolve_toggle"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithTag("detail_resolve_toggle")
+            .assertIsDisplayed()
+            .assertTextEquals("確認済にする")
+            .performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodes(hasTestTag("detail_resolve_toggle") and hasText("確認済"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithTag("detail_resolve_toggle")
+            .assertIsDisplayed()
+            .assertTextEquals("確認済")
 
         // Verify pinned bottom playback dock is immediately visible without scrolling:
         // 3-way playback segments (MIX "重ね聴き", REFERENCE "お手本"), Part Mixer ("全パート"), & slowdown ("0.75x")
