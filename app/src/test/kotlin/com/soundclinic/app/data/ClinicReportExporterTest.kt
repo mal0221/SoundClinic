@@ -40,7 +40,7 @@ class ClinicReportExporterTest {
         assertTrue(md.contains("118 BPM / 120 BPM"))
         assertTrue(md.contains("## 優先練習箇所 Top 5"))
         assertTrue("Hotspots should appear before part summary", md.indexOf("## 優先練習箇所 Top 5") < md.indexOf("## パート別診断サマリー"))
-        assertTrue(md.contains("| 01 | 1A | m.005–m.008 | 和声1 / リズム0 | 1 |"))
+        assertTrue(md.contains("| 01 | 1A | 5小節–8小節 | 和声1 / リズム0 | 1 |"))
         assertTrue(md.contains("## パート別診断サマリー"))
         assertTrue(md.contains("| Lead |"))
         assertTrue(md.contains("| 3rd |"))

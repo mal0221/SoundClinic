@@ -477,7 +477,7 @@ class AnalyticsChartsAndScoreTest {
 
         val tagM6 = tags[6]
         assertNotNull(tagM6)
-        assertEquals("-22¢", tagM6!!.displayLabel)
+        assertEquals("↓半音0.2", tagM6!!.displayLabel)
         assertEquals(0, tagM6.extraCount)
         assertEquals(IssueSeverity.WARNING, tagM6.severity)
     }
@@ -643,13 +643,13 @@ class AnalyticsChartsAndScoreTest {
 
         val hotspots = SectionHotspotRanker.rankTopHotspots(rep, score = null, maxCount = 5)
         assertEquals(3, hotspots.size)
-        assertEquals("m.009–m.016", hotspots[0].sectionLabel)
+        assertEquals("9小節–16小節", hotspots[0].sectionLabel)
         assertEquals(9, hotspots[0].startMeasure)
         assertEquals(16, hotspots[0].endMeasure)
-        assertEquals("m.017–m.020", hotspots[1].sectionLabel)
+        assertEquals("17小節–20小節", hotspots[1].sectionLabel)
         assertEquals(17, hotspots[1].startMeasure)
         assertEquals(20, hotspots[1].endMeasure)
-        assertEquals("m.001–m.008", hotspots[2].sectionLabel)
+        assertEquals("1小節–8小節", hotspots[2].sectionLabel)
         assertEquals(1, hotspots[2].startMeasure)
         assertEquals(8, hotspots[2].endMeasure)
 
@@ -682,11 +682,11 @@ class AnalyticsChartsAndScoreTest {
         val fallbackHotspots = SectionHotspotRanker.rankTopHotspots(repZeroTotal, score = null, maxCount = 5)
         assertEquals(2, fallbackHotspots.size)
         assertEquals(1, fallbackHotspots[0].rank)
-        assertEquals("m.001–m.008", fallbackHotspots[0].sectionLabel)
+        assertEquals("1小節–8小節", fallbackHotspots[0].sectionLabel)
         assertEquals(1, fallbackHotspots[0].startMeasure)
         assertEquals(8, fallbackHotspots[0].endMeasure)
         assertEquals(2, fallbackHotspots[1].rank)
-        assertEquals("m.009–m.012", fallbackHotspots[1].sectionLabel)
+        assertEquals("9小節–12小節", fallbackHotspots[1].sectionLabel)
         assertEquals(9, fallbackHotspots[1].startMeasure)
         assertEquals(12, fallbackHotspots[1].endMeasure)
 

@@ -21,23 +21,88 @@ import kotlin.math.roundToLong
 object ClinicFormatters {
 
     fun formatMeasureIndex(measureNumber: Int): String =
-        String.format(Locale.US, "m.%03d", measureNumber)
+        "${measureNumber}小節"
 
-    fun formatBeat(beatInMeasure: Double): String {
+    fun formatMeasureRange(startMeasure: Int, endMeasure: Int): String {
+        val lo = minOf(startMeasure, endMeasure)
+        val hi = maxOf(startMeasure, endMeasure)
+        return if (lo == hi) "${lo}小節" else "${lo}〜${hi}小節"
+    }
+
+    fun formatBeat(
+        beatInMeasure: Double,
+        numerator: Int = 4,
+        denominator: Int = 4
+    ): String {
         if (!beatInMeasure.isFinite()) return "--"
-        val displayBeat = beatInMeasure + 1.0
-        val rounded = (displayBeat * 10.0).roundToInt() / 10.0
-        return if (abs(rounded - rounded.roundToInt()) < 0.05) {
-            String.format(Locale.US, "%d拍目", rounded.roundToInt())
-        } else {
-            String.format(Locale.US, "%.1f拍目", rounded)
+        val safeNumerator = if (numerator > 0) numerator else 4
+        val safeDenominator = if (denominator > 0) denominator else 4
+        val safeBeat = beatInMeasure.coerceAtLeast(0.0)
+        val oneBasedBeat = safeBeat + 1.0
+
+        // 1. Within 0.12 beats of an integer beat k (1..numerator) -> "k/N拍目"
+        val nearestIntBeat = oneBasedBeat.roundToInt()
+        if (nearestIntBeat in 1..safeNumerator && abs(oneBasedBeat - nearestIntBeat) <= 0.12) {
+            return "${nearestIntBeat}/${safeNumerator}拍目"
         }
+
+        // 2. Within 0.12 beats of a half-beat k + 0.5 -> "k.5/N拍目"
+        val halfBaseBeat = (oneBasedBeat - 0.5).roundToInt()
+        if (halfBaseBeat in 1..safeNumerator && abs(oneBasedBeat - (halfBaseBeat + 0.5)) <= 0.12) {
+            return "${halfBaseBeat}.5/${safeNumerator}拍目"
+        }
+
+        // 3. Otherwise quantize to 16th-note grid
+        val sixteenthsPerBeat = (16 / safeDenominator).coerceAtLeast(2)
+        val totalSixteenths = safeNumerator * sixteenthsPerBeat
+        val idx = ((safeBeat * sixteenthsPerBeat).roundToInt() + 1).coerceIn(1, totalSixteenths)
+        return "${idx}/${totalSixteenths}拍目"
     }
 
     fun formatCents(cents: Double): String {
         if (!cents.isFinite()) return "--"
         val rounded = cents.roundToInt()
         return if (rounded > 0) "+${rounded}¢" else "${rounded}¢"
+    }
+
+    /**
+     * Human-readable Japanese pitch deviation description expressed in semitones
+     * (e.g. `+35¢` -> `"高い（半音約0.4個分 ↑）"`).
+     */
+    fun formatPitchHumanJa(
+        cents: Double,
+        isMixedHighLow: Boolean = false
+    ): String {
+        if (isMixedHighLow) return "高低が混在（高い声と低い声が入り乱れ）"
+        if (!cents.isFinite()) return "--"
+        if (abs(cents) < 5.0) return "ほぼぴったり"
+        val tenths = (abs(cents) / 10.0).roundToInt().coerceAtLeast(1)
+        val semitonesText = String.format(Locale.US, "%.1f", tenths / 10.0)
+        return if (cents > 0.0) {
+            "高い（半音約${semitonesText}個分 ↑）"
+        } else {
+            "低い（半音約${semitonesText}個分 ↓）"
+        }
+    }
+
+    /**
+     * Compact human-readable pitch label for badges, canvas flags, and compact table cells
+     * (e.g. `+35¢` -> `"↑半音0.4"`, `-45¢` -> `"↓半音0.5"`).
+     */
+    fun formatPitchShortHumanJa(
+        cents: Double,
+        isMixedHighLow: Boolean = false
+    ): String {
+        if (isMixedHighLow) return "↕高低混在"
+        if (!cents.isFinite()) return "--"
+        if (abs(cents) < 5.0) return "±0"
+        val tenths = (abs(cents) / 10.0).roundToInt().coerceAtLeast(1)
+        val semitonesText = String.format(Locale.US, "%.1f", tenths / 10.0)
+        return if (cents > 0.0) {
+            "↑半音${semitonesText}"
+        } else {
+            "↓半音${semitonesText}"
+        }
     }
 
     fun formatMs(ms: Double): String {
@@ -139,9 +204,17 @@ object ClinicFormatters {
         else -> "±0$unit"
     }
 
-    /** Short tabular metric label rendered on score canvas flags and compact list cells. */
+    /** Short human-readable tabular metric label rendered on canvas flags and compact list cells. */
     fun issueShortMetric(issue: ClinicIssue): String {
-        issue.deviationCents?.takeIf { it.isFinite() }?.let { return formatCents(it) }
+        if (issue.type == IssueType.HARMONY_UNISON_SPREAD) {
+            return formatPitchShortHumanJa(
+                cents = issue.deviationCents ?: 0.0,
+                isMixedHighLow = true
+            )
+        }
+        issue.deviationCents?.takeIf { it.isFinite() }?.let {
+            return formatPitchShortHumanJa(it)
+        }
         issue.deviationMs?.takeIf { it.isFinite() }?.let { return formatMs(it) }
         val localBpm = issue.localBpm
         val expectedBpm = issue.expectedBpm
@@ -151,7 +224,7 @@ object ClinicFormatters {
         return when (issue.type) {
             IssueType.HARMONY_WRONG_TONE -> "誤音"
             IssueType.HARMONY_MISSING_TONE -> "欠音"
-            IssueType.HARMONY_UNISON_SPREAD -> "ユニゾン濁り"
+            IssueType.HARMONY_UNISON_SPREAD -> "↕高低混在"
             IssueType.HARMONY_FLAT -> "音程低め"
             IssueType.HARMONY_SHARP -> "音程高め"
             IssueType.HARMONY_CHORD_DRIFT -> "和音ズレ"
