@@ -536,6 +536,59 @@ class AnalysisCoordinatorTest {
         assertEquals(1.0, capped.audioStartSec, 1e-6)
         assertEquals(AnalysisCoordinator.MAX_LOOP_RANGE_MEASURES * 2.0 + 1.0, capped.audioEndSec, 1e-6)
 
+        // Full-song RECORDING playback from measure 10 spans through all 201 measures to full audioDurationSec (410s)
+        val fullSongRec = coordinator.computeFullSongWindow(
+            startMeasure = 10,
+            report = report,
+            score = longScore,
+            audioDurationSec = 410.0,
+            alignEndToScore = false
+        )
+        assertEquals(18.0, fullSongRec.scoreStartSec, 1e-6)
+        assertEquals(totalMeasures * 2.0, fullSongRec.scoreEndSec, 1e-6)
+        assertEquals(19.0, fullSongRec.audioStartSec, 1e-6)
+        assertEquals(410.0, fullSongRec.audioEndSec, 1e-6)
+
+        // Full-song MIX / REFERENCE with 360s reference synthesis cap must lock audioEndSec to the
+        // exact DTW-mapped audio end (379.0s = 19.0s + 360.0s), NOT 410.0s, preventing time-stretch drift!
+        val fullSongMixCapped = coordinator.computeFullSongWindow(
+            startMeasure = 10,
+            report = report,
+            score = longScore,
+            audioDurationSec = 410.0,
+            alignEndToScore = true,
+            maxScoreSpanSec = 360.0
+        )
+        assertEquals(18.0, fullSongMixCapped.scoreStartSec, 1e-6)
+        assertEquals(378.0, fullSongMixCapped.scoreEndSec, 1e-6)
+        assertEquals(19.0, fullSongMixCapped.audioStartSec, 1e-6)
+        assertEquals(379.0, fullSongMixCapped.audioEndSec, 1e-6)
+
+        // Full-song MIX / REFERENCE with +23s trailing applause on recording must stop audioEndSec
+        // strictly at the DTW-mapped score end (121.0s), NOT at 144.0s!
+        val shortMeasures = (1..60).map { num ->
+            MeasureInfo(num, (num - 1) * 2.0, 2.0, timeSig, 120.0)
+        }
+        val shortScore = longScore.copy(measures = shortMeasures, totalDurationSec = 120.0)
+        val shortCurve = listOf(
+            BeatAlignmentPoint(120.0, 121.0, 60, 4.0, 120.0, 0.9f), // deliberately unsorted order
+            BeatAlignmentPoint(0.0, 1.0, 1, 0.0, 120.0, 0.9f)
+        )
+        val shortReport = report.copy(totalMeasures = 60, alignmentCurve = shortCurve)
+        val mixWithTrailingApplause = coordinator.computeFullSongWindow(
+            startMeasure = 1,
+            report = shortReport,
+            score = shortScore,
+            audioDurationSec = 144.0, // +23s applause after score end (121.0s)
+            alignEndToScore = true,
+            maxScoreSpanSec = 360.0
+        )
+        assertEquals(0.0, mixWithTrailingApplause.scoreStartSec, 1e-6)
+        assertEquals(120.0, mixWithTrailingApplause.scoreEndSec, 1e-6)
+        assertEquals(1.0, mixWithTrailingApplause.audioStartSec, 1e-6)
+        assertEquals(121.0, mixWithTrailingApplause.audioEndSec, 1e-6)
+        assertEquals(121.0, coordinator.mapScoreSecToAudioSec(shortReport, 120.0), 1e-6)
+
         // 0-duration audio must clamp cleanly to 0.0..0.0 without throwing.
         val zeroAudio = coordinator.computeMeasureRangeWindow(
             startMeasure = 1,

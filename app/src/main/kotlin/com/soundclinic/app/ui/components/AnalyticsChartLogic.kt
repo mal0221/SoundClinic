@@ -452,7 +452,7 @@ data class SectionHotspot(
 
 /**
  * Segments an [AnalysisReport] by rehearsal marks (when present in [ScoreDocument.measures])
- * or deterministic 8-measure chunks (`m.001–m.008`, `m.009–m.016`, ...), scores trouble density,
+ * or deterministic 8-measure chunks (`1小節–8小節`, `9小節–16小節`, ...), scores trouble density,
  * and returns the top priority practice hotspots (`1..maxCount`).
  */
 object SectionHotspotRanker {
@@ -610,7 +610,7 @@ object SectionHotspotRanker {
             }
         }
 
-        // Fallback: deterministic 8-measure chunks (m.001–m.008, m.009–m.016, ...)
+        // Fallback: deterministic 8-measure chunks (1小節–8小節, 9小節–16小節, ...)
         val maxMeasure = maxOf(
             report.totalMeasures,
             report.issues.maxOfOrNull { it.measureNumber } ?: 1,

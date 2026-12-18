@@ -168,8 +168,8 @@ private fun PriorityHotspotsCard(
         AnalyticsSectionHeader(
             indexLabel = "00",
             titleJa = "優先練習箇所 Top 5",
-            subtitleJa = "重要度・密度順のリハーサル重点区間 / タップで先頭小節へ移動",
-            trailingMetric = "${hotspots.size}区間"
+            subtitleJa = "重要度・密度順のリハーサル重点小節 / タップで先頭小節へ移動",
+            trailingMetric = "${hotspots.size}か所"
         )
 
         Column(
@@ -564,7 +564,7 @@ private fun PitchDriftChartCard(
                         }
                     }
 
-                    // X-axis measure ticks (m.001 .. m.N)
+                    // X-axis measure ticks (1小節 .. N小節)
                     drawMeasureXAxisTicks(
                         minMeasure = minMeasure,
                         maxMeasure = maxMeasure,

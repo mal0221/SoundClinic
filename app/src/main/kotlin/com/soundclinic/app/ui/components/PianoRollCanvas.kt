@@ -442,7 +442,7 @@ object PianoRollGeometry {
         visibleRightPx: Float
     ): IntRange {
         val spans = layout.measureSpans
-        if (spans.isEmpty() || !visibleLeftPx.isFinite() || !visibleRightPx.isFinite()) {
+        if (spans.isEmpty() || !visibleLeftPx.isFinite() || !visibleRightPx.isFinite() || visibleRightPx < visibleLeftPx) {
             return IntRange.EMPTY
         }
         if (visibleRightPx < spans.first().startX || visibleLeftPx > spans.last().endX) {
@@ -461,6 +461,9 @@ object PianoRollGeometry {
             }
         }
         val firstIdx = lo
+        if (spans[firstIdx].startX > visibleRightPx) {
+            return IntRange.EMPTY
+        }
 
         // Last span with startX <= visibleRightPx
         lo = firstIdx
@@ -504,6 +507,9 @@ object PianoRollGeometry {
             }
         }
         val firstIdx = lo
+        if (samples[firstIdx].point.scoreSec > maxSec) {
+            return IntRange.EMPTY
+        }
 
         lo = firstIdx
         hi = samples.lastIndex
@@ -1473,7 +1479,24 @@ private fun DrawScope.drawIssueMarker(
     }
 
     // Vector arrow indicating sharp (up), flat (down), mixed (up+down), early (left), late (right)
-    when (issue.type) {
+    if (issue.isMixedHighLow) {
+        drawVerticalVectorArrow(
+            center = center,
+            endY = (center.y - arrowLen).coerceAtLeast(gridTopY + edgePad),
+            headSize = arrowHead,
+            strokeWidth = strokeW,
+            color = accent,
+            pointUp = true
+        )
+        drawVerticalVectorArrow(
+            center = center,
+            endY = (center.y + arrowLen).coerceAtMost(gridBottomY - edgePad),
+            headSize = arrowHead,
+            strokeWidth = strokeW,
+            color = accent,
+            pointUp = false
+        )
+    } else when (issue.type) {
         IssueType.HARMONY_UNISON_SPREAD -> {
             drawVerticalVectorArrow(
                 center = center,

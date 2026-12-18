@@ -51,9 +51,11 @@ import com.soundclinic.app.ui.state.PlaybackUiState
 import com.soundclinic.app.ui.theme.SwissColors
 import com.soundclinic.app.ui.theme.tabular
 import com.soundclinic.model.ClinicIssue
+import com.soundclinic.model.IssueType
 import com.soundclinic.model.MeasureDiagnostic
 import com.soundclinic.model.MusicTheoryUtil
 import com.soundclinic.model.ScorePart
+import com.soundclinic.model.TimeSignature
 import com.soundclinic.score.MeasureChordGuide
 
 import kotlin.math.abs
@@ -77,8 +79,14 @@ fun MeasureDetailSheet(
     preferFlats: Boolean = false,
     isActiveIssueResolved: Boolean = false,
     chordGuide: MeasureChordGuide? = null,
+    timeSignature: TimeSignature = TimeSignature(4, 4),
     isSplitPane: Boolean = false,
-    portraitMaxHeight: Dp = 380.dp,
+    portraitMaxHeight: Dp = 360.dp,
+    isExpanded: Boolean = false,
+    onToggleExpand: (() -> Unit)? = null,
+    hasPrevNextIssues: Boolean = false,
+    onJumpToPrevIssue: () -> Unit = {},
+    onJumpToNextIssue: () -> Unit = {},
     onToggleIssueResolved: (String) -> Unit = {},
     onSelectIssue: (ClinicIssue) -> Unit,
     onDismiss: () -> Unit,
@@ -112,7 +120,7 @@ fun MeasureDetailSheet(
         }
 
         // Band 1: Pinned Top Header
-        // Wide portrait (`>= 440dp` inner width): single-row `m.001 | 拍 | カテゴリ | 重大度 ... 確認済 | ×`
+        // Wide portrait (`>= 440dp` inner width): single-row `1小節 | 拍 | カテゴリ | 重大度 ... 確認済 | 拡大 | ×`
         // Split-pane & compact phones (`< 440dp` inner width): crisp 2-line header so `重大`/`注意` never squeeze or clip
         BoxWithConstraints(
             modifier = Modifier
@@ -148,7 +156,10 @@ fun MeasureDetailSheet(
                             softWrap = false
                         )
                         if (activeIssue != null && !useTwoLineHeader) {
-                            IssueHeaderMetaStrip(activeIssue = activeIssue)
+                            IssueHeaderMetaStrip(
+                                activeIssue = activeIssue,
+                                timeSignature = timeSignature
+                            )
                         }
                     }
 
@@ -183,6 +194,28 @@ fun MeasureDetailSheet(
                             }
                         }
 
+                        if (!isSplitPane && onToggleExpand != null) {
+                            Box(
+                                modifier = Modifier
+                                    .testTag("detail_expand_toggle")
+                                    .border(1.dp, if (isExpanded) SwissColors.SwissRed else SwissColors.Ink)
+                                    .background(if (isExpanded) SwissColors.SwissRed else SwissColors.White)
+                                    .clickable(onClick = onToggleExpand)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isExpanded) "標準" else "拡大",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = if (isExpanded) SwissColors.White else SwissColors.Ink,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
                                 .semantics { contentDescription = "詳細を閉じる" }
@@ -200,10 +233,62 @@ fun MeasureDetailSheet(
                 if (activeIssue != null && useTwoLineHeader) {
                     IssueHeaderMetaStrip(
                         activeIssue = activeIssue,
+                        timeSignature = timeSignature,
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
                     )
+                }
+
+                if (hasPrevNextIssues) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("detail_prev_issue_button")
+                                .border(1.dp, SwissColors.Hairline)
+                                .background(SwissColors.White)
+                                .clickable(onClick = onJumpToPrevIssue)
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            ChevronLeftIcon(color = SwissColors.Ink, size = 10.dp)
+                            Text(
+                                text = "前の指摘",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = SwissColors.Ink,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("detail_next_issue_button")
+                                .border(1.dp, SwissColors.Hairline)
+                                .background(SwissColors.White)
+                                .clickable(onClick = onJumpToNextIssue)
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "次の指摘",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = SwissColors.Ink,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+                            ChevronRightIcon(color = SwissColors.Ink, size = 10.dp)
+                        }
+                    }
                 }
             }
         }
@@ -253,6 +338,13 @@ fun MeasureDetailSheet(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = SwissColors.Ink
                     )
+
+                    if (activeIssue.deviationCents != null || activeIssue.isMixedHighLow || activeIssue.type == IssueType.HARMONY_UNISON_SPREAD) {
+                        PitchDeviationGauge(
+                            deviationCents = activeIssue.deviationCents,
+                            isMixedHighLow = activeIssue.isMixedHighLow || activeIssue.type == IssueType.HARMONY_UNISON_SPREAD
+                        )
+                    }
 
                     // Crisp 1px hairline metrics strip
                     IssueMetricsRow(issue = activeIssue, preferFlats = preferFlats)
@@ -422,6 +514,7 @@ fun MeasureDetailSheet(
 @Composable
 private fun IssueHeaderMetaStrip(
     activeIssue: ClinicIssue,
+    timeSignature: TimeSignature = TimeSignature(4, 4),
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -430,7 +523,11 @@ private fun IssueHeaderMetaStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = ClinicFormatters.formatBeat(activeIssue.beatInMeasure),
+            text = ClinicFormatters.formatBeat(
+                beatInMeasure = activeIssue.beatInMeasure,
+                numerator = timeSignature.numerator,
+                denominator = timeSignature.denominator
+            ),
             style = MaterialTheme.typography.labelMedium.tabular(),
             color = SwissColors.InkSecondary,
             maxLines = 1,

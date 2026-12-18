@@ -72,6 +72,7 @@ data class PitchPipeUiState(
 data class PlaybackUiState(
     val isPlaying: Boolean = false,
     val isRangeLoopActive: Boolean = false,
+    val isFullSongPlaybackActive: Boolean = false,
     val source: PlaybackSourceUi = PlaybackSourceUi.RECORDING,
     val currentSec: Double = 0.0,
     val selectedPartIds: Set<String> = emptySet(),
@@ -152,6 +153,9 @@ data class ClinicUiCallbacks(
     val onSetLoopRange: (Int, Int) -> Unit = { _, _ -> },
     val onClearLoopRange: () -> Unit = {},
     val onToggleRangePlayback: () -> Unit = {},
+    val onToggleFullSongPlayback: () -> Unit = {},
+    val onJumpToPrevIssue: () -> Unit = {},
+    val onJumpToNextIssue: () -> Unit = {},
     val onPlayPitchPipeNote: (Int) -> Unit = {},
     val onPlayOpeningChord: () -> Unit = {},
     val onStopPitchPipe: () -> Unit = {},
