@@ -1,68 +1,158 @@
 package com.soundclinic.app
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.core.content.ContextCompat
+import com.soundclinic.app.ui.SoundClinicApp
+import com.soundclinic.app.ui.theme.SoundClinicTheme
+import com.soundclinic.app.viewmodel.ClinicViewModel
+import java.io.File
 
-private val CanvasWhite = Color(0xFFFFFFFF)
-private val InkBlack = Color(0xFF111111)
-private val ClinicAccentRed = Color(0xFFE4002B)
-
+/**
+ * Single-activity Jetpack Compose host for SoundClinic wiring SAF document pickers,
+ * runtime `RECORD_AUDIO` permission handling, debug-only E2E launch extras,
+ * and [ClinicViewModel] unidirectional state flow.
+ */
 class MainActivity : ComponentActivity() {
+
+    private val viewModel: ClinicViewModel by viewModels()
+
+    private val scorePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            takePersistableReadPermissionSafely(uri)
+            viewModel.importScoreUri(uri)
+        }
+    }
+
+    private val pdfPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            takePersistableReadPermissionSafely(uri)
+            viewModel.importPdfUri(uri)
+        }
+    }
+
+    private val audioPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            takePersistableReadPermissionSafely(uri)
+            viewModel.importAudioUri(uri)
+        }
+    }
+
+    private val recordPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onRecordPermissionResult(granted = granted, startIfGranted = true)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        syncRecordPermissionState()
+
+        if (savedInstanceState == null && isAppDebuggable()) {
+            handleLaunchExtras()
+        }
+
         setContent {
-            MaterialTheme {
-                SoundClinicPlaceholderScreen()
+            val uiState by viewModel.uiState.collectAsState()
+            val callbacks = remember(viewModel) {
+                viewModel.createUiCallbacks(
+                    onPickScore = {
+                        // Broad MIME filter because Android MIME maps often omit .mxl / .mscz.
+                        scorePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onPickPdf = {
+                        pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                    },
+                    onPickAudio = {
+                        audioPickerLauncher.launch(arrayOf("audio/*", "application/octet-stream", "*/*"))
+                    },
+                    onRequestRecordPermission = {
+                        if (hasRecordAudioPermission()) {
+                            viewModel.updateRecordPermission(true)
+                            viewModel.startRecording()
+                        } else {
+                            recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                )
+            }
+
+            SoundClinicTheme {
+                SoundClinicApp(
+                    state = uiState,
+                    callbacks = callbacks
+                )
             }
         }
     }
-}
 
-@Composable
-private fun SoundClinicPlaceholderScreen() {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(CanvasWhite)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(40.dp)
-                    .height(4.dp)
-                    .background(ClinicAccentRed)
-            )
-            Text(
-                text = "SoundClinic",
-                color = InkBlack,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold
+    override fun onResume() {
+        super.onResume()
+        syncRecordPermissionState()
+        viewModel.refreshSampleAvailability()
+    }
+
+    private fun isAppDebuggable(): Boolean =
+        (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    private fun takePersistableReadPermissionSafely(uri: Uri) {
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         }
+    }
+
+    private fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+    private fun syncRecordPermissionState() {
+        viewModel.updateRecordPermission(hasRecordAudioPermission())
+    }
+
+    private fun handleLaunchExtras() {
+        val sampleDirPath = intent?.getStringExtra(EXTRA_SAMPLE_DIR)?.trim().orEmpty()
+        if (sampleDirPath.isEmpty()) return
+
+        val scoreMode = intent?.getStringExtra(EXTRA_SCORE_MODE)?.trim()?.ifEmpty { DEFAULT_SCORE_MODE }
+            ?: DEFAULT_SCORE_MODE
+        val autoAnalyze = intent?.getBooleanExtra(EXTRA_AUTO_ANALYZE, false) ?: false
+
+        viewModel.loadSampleFromDirectory(
+            dir = File(sampleDirPath),
+            scoreMode = scoreMode,
+            autoAnalyze = autoAnalyze
+        )
+    }
+
+    companion object {
+        const val EXTRA_SAMPLE_DIR: String = "sample_dir"
+        const val EXTRA_SCORE_MODE: String = "score_mode"
+        const val EXTRA_AUTO_ANALYZE: String = "auto_analyze"
+        private const val DEFAULT_SCORE_MODE: String = "mxl"
     }
 }
