@@ -1,5 +1,6 @@
 package com.soundclinic.app.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,21 +9,35 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.soundclinic.app.ui.state.ClinicFormatters
@@ -34,13 +49,15 @@ import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.MeasureDiagnostic
 import com.soundclinic.model.MusicTheoryUtil
 import com.soundclinic.model.ScorePart
+import com.soundclinic.score.MeasureChordGuide
 
 import kotlin.math.abs
 
 /**
- * Swiss bottom detail panel docked beneath the score or PDF view when a measure/issue is selected.
- * Provides clinical metrics, Japanese rehearsal advice, slowdown trainer (`0.75x / 0.85x / 1.0x`),
- * multi-part reference mixer, and one-touch Recording vs Reference A/B playback.
+ * Swiss detail panel docked beneath the score/PDF view (portrait) or filling the right-hand
+ * Conductor Desk pane (landscape/tablet) when a measure/issue is selected.
+ * Provides clinical metrics, Japanese rehearsal advice, collapsible Just Intonation voicing guide,
+ * slowdown trainer (`0.75x / 0.85x / 1.0x`), multi-part reference mixer, and A/B playback.
  */
 @Composable
 fun MeasureDetailSheet(
@@ -54,6 +71,8 @@ fun MeasureDetailSheet(
     playbackAvailable: Boolean = true,
     preferFlats: Boolean = false,
     isActiveIssueResolved: Boolean = false,
+    chordGuide: MeasureChordGuide? = null,
+    isSplitPane: Boolean = false,
     onToggleIssueResolved: (String) -> Unit = {},
     onSelectIssue: (ClinicIssue) -> Unit,
     onDismiss: () -> Unit,
@@ -64,15 +83,28 @@ fun MeasureDetailSheet(
     onSelectPlaybackSpeed: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(SwissColors.NeutralSurface)
-    ) {
-        // Sharp 1dp solid Ink top architectural border
-        SwissHairlineDivider(color = SwissColors.Ink, thickness = 1.5.dp)
+    var isChordGuideExpanded by remember(measureNumber, measureIssues.isEmpty()) {
+        mutableStateOf(measureIssues.isEmpty())
+    }
 
-        // Header row: Giant tabular measure index + issue badges + check-off toggle + dismiss button
+    val containerModifier = if (isSplitPane) {
+        modifier
+            .fillMaxSize()
+            .background(SwissColors.NeutralSurface)
+    } else {
+        modifier
+            .fillMaxWidth()
+            .heightIn(max = 400.dp)
+            .background(SwissColors.NeutralSurface)
+    }
+
+    Column(modifier = containerModifier) {
+        // Sharp 1.5dp solid Ink top architectural border in portrait bottom-sheet mode
+        if (!isSplitPane) {
+            SwissHairlineDivider(color = SwissColors.Ink, thickness = 1.5.dp)
+        }
+
+        // Pinned header row: Giant tabular measure index + issue badges + check-off toggle + dismiss button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -152,238 +184,341 @@ fun MeasureDetailSheet(
             }
         }
 
-        // Multi-issue switcher strip when the selected measure has more than one issue
-        if (measureIssues.size > 1) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                measureIssues.forEachIndexed { index, issue ->
-                    val isSelected = issue.id == activeIssue?.id
-                    SwissFilterChip(
-                        label = "${index + 1}/${measureIssues.size} ${ClinicFormatters.categoryLabelJa(issue.category)} ${ClinicFormatters.issueShortMetric(issue)}",
-                        selected = isSelected,
-                        onClick = { onSelectIssue(issue) },
-                        accentWhenSelected = true
-                    )
+        // Scrollable detail body: wraps cleanly up to 400dp in portrait, fills full height in split-pane
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = isSplitPane)
+                .verticalScroll(rememberScrollState())
+        ) {
+            // Multi-issue switcher strip when the selected measure has more than one issue
+            if (measureIssues.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    measureIssues.forEachIndexed { index, issue ->
+                        val isSelected = issue.id == activeIssue?.id
+                        SwissFilterChip(
+                            label = "${index + 1}/${measureIssues.size} ${ClinicFormatters.categoryLabelJa(issue.category)} ${ClinicFormatters.issueShortMetric(issue)}",
+                            selected = isSelected,
+                            onClick = { onSelectIssue(issue) },
+                            accentWhenSelected = true
+                        )
+                    }
                 }
             }
-        }
 
-        SwissHairlineDivider()
+            SwissHairlineDivider()
 
-        // Clinical feedback body
-        if (activeIssue != null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SwissColors.White)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = activeIssue.titleJa,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = SwissColors.Ink
-                )
-
-                // Crisp 1px hairline metrics strip
-                IssueMetricsRow(issue = activeIssue, preferFlats = preferFlats)
-
-                if (activeIssue.detailJa.isNotBlank()) {
+            // Clinical feedback body
+            if (activeIssue != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SwissColors.White)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = activeIssue.detailJa,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = activeIssue.titleJa,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = SwissColors.Ink
                     )
-                }
 
-                if (activeIssue.adviceJa.isNotBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, SwissColors.Hairline)
-                            .background(SwissColors.NeutralSurface)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    // Crisp 1px hairline metrics strip
+                    IssueMetricsRow(issue = activeIssue, preferFlats = preferFlats)
+
+                    if (activeIssue.detailJa.isNotBlank()) {
                         Text(
-                            text = "助言",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = SwissColors.SwissRed
-                        )
-                        Text(
-                            text = activeIssue.adviceJa,
+                            text = activeIssue.detailJa,
                             style = MaterialTheme.typography.bodySmall,
                             color = SwissColors.Ink
                         )
                     }
-                }
-            }
-        } else {
-            // Measure with no detected issues
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SwissColors.White)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "この小節に基準超過の指摘はありません",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = SwissColors.Ink
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    measureDiagnostic?.pitchDriftCents?.let { drift ->
-                        Text(
-                            text = "音程偏差 ${ClinicFormatters.formatCents(drift)}",
-                            style = MaterialTheme.typography.bodySmall.tabular(),
-                            color = SwissColors.InkSecondary
-                        )
-                    }
-                    measureDiagnostic?.localBpm?.let { bpm ->
-                        Text(
-                            text = "実測テンポ ${ClinicFormatters.formatBpm(bpm)}",
-                            style = MaterialTheme.typography.bodySmall.tabular(),
-                            color = SwissColors.InkSecondary
-                        )
-                    }
-                }
-            }
-        }
 
-        SwissHairlineDivider()
-
-        // One-Touch 3-Way Playback Bar (`録音` | `重ね聴き` | `お手本`) or Archive Notice
-        if (!playbackAvailable) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SwissColors.NeutralSurface)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "履歴アーカイブ閲覧モード",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = SwissColors.Ink
-                )
-                Text(
-                    text = "音声再生なし（診断レポートのみ保存）",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SwissColors.InkSecondary
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SwissColors.NeutralSurface)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SwissSolidButton(
-                        text = if (playback.isPlaying) "停止" else "再生",
-                        onClick = onTogglePlayPause,
-                        backgroundColor = if (playback.isPlaying) SwissColors.SwissRed else SwissColors.Ink,
-                        contentColor = SwissColors.White,
-                        leadingIcon = {
-                            if (playback.isPlaying) {
-                                StopIcon(color = SwissColors.White, size = 12.dp)
-                            } else {
-                                PlayIcon(color = SwissColors.White, size = 12.dp)
-                            }
-                        },
-                        modifier = Modifier.width(80.dp)
-                    )
-
-                    if (hasScoreReference) {
-                        SwissSegmentedSwitch(
-                            items = listOf(
-                                PlaybackSourceUi.RECORDING to "録音",
-                                PlaybackSourceUi.MIX to "重ね聴き",
-                                PlaybackSourceUi.REFERENCE to "お手本"
-                            ),
-                            selected = playback.source,
-                            onSelect = onSelectPlaybackSource,
-                            modifier = Modifier.weight(1f)
-                        )
-                    } else {
-                        Box(
+                    if (activeIssue.adviceJa.isNotBlank()) {
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp)
+                                .fillMaxWidth()
                                 .border(1.dp, SwissColors.Hairline)
-                                .background(SwissColors.White)
-                                .padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.CenterStart
+                                .background(SwissColors.NeutralSurface)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "録音再生",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = SwissColors.InkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "助言",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = SwissColors.SwissRed
+                            )
+                            Text(
+                                text = activeIssue.adviceJa,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SwissColors.Ink
                             )
                         }
                     }
                 }
+            } else {
+                // Measure with no detected issues
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SwissColors.White)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "この小節に基準超過の指摘はありません",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SwissColors.Ink
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        measureDiagnostic?.pitchDriftCents?.let { drift ->
+                            Text(
+                                text = "音程偏差 ${ClinicFormatters.formatCents(drift)}",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = SwissColors.InkSecondary
+                            )
+                        }
+                        measureDiagnostic?.localBpm?.let { bpm ->
+                            Text(
+                                text = "実測テンポ ${ClinicFormatters.formatBpm(bpm)}",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = SwissColors.InkSecondary
+                            )
+                        }
+                    }
+                }
+            }
 
-                // Slowdown trainer (`0.75x` | `0.85x` | `1.0x`) + multi-part reference mixer
+            // Collapsible Just Intonation Voicing Guide (`純正律ガイド: B♭`)
+            if (chordGuide != null) {
+                SwissHairlineDivider()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .defaultMinSize(minHeight = 40.dp)
+                        .background(SwissColors.NeutralSurface)
+                        .clickable { isChordGuideExpanded = !isChordGuideExpanded }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    SpeedSelectorPills(
-                        selectedSpeed = playback.speed,
-                        onSelectSpeed = onSelectPlaybackSpeed
-                    )
-
-                    val showReferenceParts = hasScoreReference &&
-                        (playback.source == PlaybackSourceUi.REFERENCE || playback.source == PlaybackSourceUi.MIX) &&
-                        parts.isNotEmpty()
-                    if (showReferenceParts) {
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(22.dp)
-                                .background(SwissColors.Hairline)
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        HarmonyBracketIcon(color = SwissColors.Ink, size = 12.dp)
                         Text(
-                            text = "パート",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SwissColors.InkSecondary
+                            text = "純正律ガイド: ${chordGuide.chordSymbol}",
+                            style = MaterialTheme.typography.labelLarge.tabular().copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = SwissColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        SwissFilterChip(
-                            label = "全パート",
-                            selected = playback.selectedPartIds.isEmpty(),
-                            onClick = onClearReferenceParts
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (isChordGuideExpanded) "閉じる" else "表示",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = SwissColors.InkSecondary,
+                            maxLines = 1,
+                            softWrap = false
                         )
-                        parts.forEach { part ->
-                            SwissFilterChip(
-                                label = part.shortName.ifBlank { part.name },
-                                selected = part.id in playback.selectedPartIds,
-                                onClick = { onToggleReferencePart(part.id) }
+                        CollapsibleChevronIcon(
+                            expanded = isChordGuideExpanded,
+                            color = SwissColors.Ink,
+                            size = 11.dp
+                        )
+                    }
+                }
+                if (isChordGuideExpanded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SwissColors.White)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        ChordTuningStrip(
+                            guide = chordGuide,
+                            measureIssues = measureIssues,
+                            onTapPart = onToggleReferencePart
+                        )
+                    }
+                }
+            }
+
+            SwissHairlineDivider()
+
+            // One-Touch 3-Way Playback Bar (`録音` | `重ね聴き` | `お手本`) or Archive Notice
+            if (!playbackAvailable) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SwissColors.NeutralSurface)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "履歴アーカイブ閲覧モード",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = SwissColors.Ink
+                    )
+                    Text(
+                        text = "音声再生なし（診断レポートのみ保存）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SwissColors.InkSecondary
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SwissColors.NeutralSurface)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SwissSolidButton(
+                            text = if (playback.isPlaying) "停止" else "再生",
+                            onClick = onTogglePlayPause,
+                            backgroundColor = if (playback.isPlaying) SwissColors.SwissRed else SwissColors.Ink,
+                            contentColor = SwissColors.White,
+                            leadingIcon = {
+                                if (playback.isPlaying) {
+                                    StopIcon(color = SwissColors.White, size = 12.dp)
+                                } else {
+                                    PlayIcon(color = SwissColors.White, size = 12.dp)
+                                }
+                            },
+                            modifier = Modifier.width(80.dp)
+                        )
+
+                        if (hasScoreReference) {
+                            SwissSegmentedSwitch(
+                                items = listOf(
+                                    PlaybackSourceUi.RECORDING to "録音",
+                                    PlaybackSourceUi.MIX to "重ね聴き",
+                                    PlaybackSourceUi.REFERENCE to "お手本"
+                                ),
+                                selected = playback.source,
+                                onSelect = onSelectPlaybackSource,
+                                modifier = Modifier.weight(1f)
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .border(1.dp, SwissColors.Hairline)
+                                    .background(SwissColors.White)
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = "録音再生",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SwissColors.InkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Slowdown trainer (`0.75x` | `0.85x` | `1.0x`) + multi-part reference mixer
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SpeedSelectorPills(
+                            selectedSpeed = playback.speed,
+                            onSelectSpeed = onSelectPlaybackSpeed
+                        )
+
+                        val showReferenceParts = hasScoreReference &&
+                            (playback.source == PlaybackSourceUi.REFERENCE || playback.source == PlaybackSourceUi.MIX) &&
+                            parts.isNotEmpty()
+                        if (showReferenceParts) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(22.dp)
+                                    .background(SwissColors.Hairline)
+                            )
+                            Text(
+                                text = "パート",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SwissColors.InkSecondary
+                            )
+                            SwissFilterChip(
+                                label = "全パート",
+                                selected = playback.selectedPartIds.isEmpty(),
+                                onClick = onClearReferenceParts
+                            )
+                            parts.forEach { part ->
+                                SwissFilterChip(
+                                    label = part.shortName.ifBlank { part.name },
+                                    selected = part.id in playback.selectedPartIds,
+                                    onClick = { onToggleReferencePart(part.id) }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CollapsibleChevronIcon(
+    expanded: Boolean,
+    color: Color,
+    size: Dp = 12.dp
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            if (expanded) {
+                moveTo(w * 0.18f, h * 0.66f)
+                lineTo(w * 0.50f, h * 0.34f)
+                lineTo(w * 0.82f, h * 0.66f)
+            } else {
+                moveTo(w * 0.18f, h * 0.34f)
+                lineTo(w * 0.50f, h * 0.66f)
+                lineTo(w * 0.82f, h * 0.34f)
+            }
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(
+                width = this.size.minDimension * 0.14f,
+                cap = StrokeCap.Square,
+                join = StrokeJoin.Miter
+            )
+        )
     }
 }
 

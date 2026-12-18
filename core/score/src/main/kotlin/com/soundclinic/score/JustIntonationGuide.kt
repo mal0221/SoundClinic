@@ -318,7 +318,7 @@ object JustIntonationGuide {
             compareBy<VoicingSlice> { it.durationSec }
                 .thenBy { it.distinctPitchClasses }
                 .thenBy { it.partPitches.size }
-                .thenByDescending { -it.startSec }
+                .thenByDescending { it.startSec }
         )
     }
 

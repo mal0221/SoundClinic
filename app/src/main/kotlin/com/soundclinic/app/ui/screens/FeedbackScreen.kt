@@ -6,8 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,7 +43,9 @@ import com.soundclinic.app.ui.components.MinusIcon
 import com.soundclinic.app.ui.components.PdfOverlayViewer
 import com.soundclinic.app.ui.components.PlayIcon
 import com.soundclinic.app.ui.components.PlusIcon
+import com.soundclinic.app.ui.components.RehearsalSectionTarget
 import com.soundclinic.app.ui.components.ScoreCanvasGeometry
+import com.soundclinic.app.ui.components.SongMinimapScrubber
 import com.soundclinic.app.ui.components.StopIcon
 import com.soundclinic.app.ui.components.SwissCategoryTag
 import com.soundclinic.app.ui.components.SwissErrorBanner
@@ -66,6 +70,8 @@ import com.soundclinic.model.AnalysisReport
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueCategory
 import com.soundclinic.model.IssueSeverity
+import com.soundclinic.model.ScoreDocument
+import com.soundclinic.score.JustIntonationGuide
 
 /**
  * Main Swiss diagnostic feedback workspace hosting:
@@ -111,6 +117,13 @@ fun FeedbackScreen(
         }
     }
     val activeDetailIssue = selectedIssue ?: issuesForSelectedMeasure.firstOrNull()
+    val chordGuide = remember(effectiveScoreDoc, effectiveMeasureNumber, activeDetailIssue?.beatInMeasure) {
+        effectiveMeasureNumber?.let { m ->
+            effectiveScoreDoc?.let { doc ->
+                JustIntonationGuide.buildForMeasure(doc, m, activeDetailIssue?.beatInMeasure)
+            }
+        }
+    }
     val selectedMeasureDiag = remember(report, effectiveMeasureNumber) {
         if (effectiveMeasureNumber == null) null
         else report?.measureDiagnostics?.firstOrNull { it.measureNumber == effectiveMeasureNumber }
@@ -305,7 +318,212 @@ fun FeedbackScreen(
             SwissHairlineDivider()
         }
 
-        // Main diagnostic viewport
+        // Adaptive Workspace: Portrait vertical stack (< 600dp) vs Landscape/Tablet Conductor Desk (>= 600dp)
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            val isLandscapeSplitPane = maxWidth >= 600.dp
+
+            if (isLandscapeSplitPane) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    // Left 62%: Global Minimap + Active Diagnostic Viewport
+                    FeedbackPrimaryPane(
+                        state = state,
+                        report = report,
+                        effectiveScoreDoc = effectiveScoreDoc,
+                        effectivePdfBitmap = effectivePdfBitmap,
+                        effectivePdfTotalPages = effectivePdfTotalPages,
+                        filteredIssues = filteredIssues,
+                        rehearsalSections = rehearsalSections,
+                        maxMeasureCount = maxMeasureCount,
+                        effectiveMeasureNumber = effectiveMeasureNumber,
+                        activeDetailIssue = activeDetailIssue,
+                        isSplitPane = true,
+                        callbacks = callbacks,
+                        modifier = Modifier
+                            .weight(0.62f)
+                            .fillMaxHeight()
+                    )
+
+                    // Crisp 1dp architectural vertical hairline separator
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(SwissColors.Hairline)
+                    )
+
+                    // Right 38%: Full-height MeasureDetailSheet or Quick-Reference Pane
+                    Box(
+                        modifier = Modifier
+                            .weight(0.38f)
+                            .fillMaxHeight()
+                            .background(SwissColors.White)
+                    ) {
+                        if (effectiveMeasureNumber != null) {
+                            MeasureDetailSheet(
+                                measureNumber = effectiveMeasureNumber,
+                                measureDiagnostic = selectedMeasureDiag,
+                                measureIssues = issuesForSelectedMeasure,
+                                activeIssue = activeDetailIssue,
+                                parts = effectiveScoreDoc?.parts.orEmpty(),
+                                hasScoreReference = effectiveScoreDoc != null,
+                                playback = state.playback,
+                                playbackAvailable = !state.isArchivedReport,
+                                preferFlats = selectedMeasurePreferFlats,
+                                isActiveIssueResolved = activeDetailIssue != null && activeDetailIssue.id in state.resolvedIssueIds,
+                                chordGuide = chordGuide,
+                                isSplitPane = true,
+                                onToggleIssueResolved = callbacks.onToggleIssueResolved,
+                                onSelectIssue = callbacks.onSelectIssue,
+                                onDismiss = callbacks.onDismissSelection,
+                                onTogglePlayPause = callbacks.onTogglePlayPause,
+                                onSelectPlaybackSource = callbacks.onSelectPlaybackSource,
+                                onToggleReferencePart = callbacks.onToggleReferencePart,
+                                onClearReferenceParts = callbacks.onClearReferenceParts,
+                                onSelectPlaybackSpeed = callbacks.onSelectPlaybackSpeed
+                            )
+                        } else if (state.activeFeedbackTab != FeedbackTab.ISSUE_LIST) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(SwissColors.NeutralSurface)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "指摘一覧クイック参照",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = SwissColors.Ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${filteredIssues.size}件",
+                                        style = MaterialTheme.typography.labelMedium.tabular().copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = if (filteredIssues.isNotEmpty()) SwissColors.SwissRed else SwissColors.InkSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                                SwissHairlineDivider()
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                ) {
+                                    IssueListViewport(
+                                        issues = filteredIssues,
+                                        selectedIssueId = null,
+                                        resolvedIssueIds = state.resolvedIssueIds,
+                                        onTapIssue = callbacks.onSelectIssue,
+                                        onToggleIssueResolved = callbacks.onToggleIssueResolved
+                                    )
+                                }
+                            }
+                        } else {
+                            SplitPaneSelectionPrompt(
+                                totalIssues = filteredIssues.size,
+                                criticalCount = filteredIssues.count { it.severity == IssueSeverity.CRITICAL },
+                                resolvedCount = resolvedCount
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Portrait phone layout: Minimap + Main Viewport + Docked bottom MeasureDetailSheet
+                Column(modifier = Modifier.fillMaxSize()) {
+                    FeedbackPrimaryPane(
+                        state = state,
+                        report = report,
+                        effectiveScoreDoc = effectiveScoreDoc,
+                        effectivePdfBitmap = effectivePdfBitmap,
+                        effectivePdfTotalPages = effectivePdfTotalPages,
+                        filteredIssues = filteredIssues,
+                        rehearsalSections = rehearsalSections,
+                        maxMeasureCount = maxMeasureCount,
+                        effectiveMeasureNumber = effectiveMeasureNumber,
+                        activeDetailIssue = activeDetailIssue,
+                        isSplitPane = false,
+                        callbacks = callbacks,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+
+                    if (effectiveMeasureNumber != null) {
+                        MeasureDetailSheet(
+                            measureNumber = effectiveMeasureNumber,
+                            measureDiagnostic = selectedMeasureDiag,
+                            measureIssues = issuesForSelectedMeasure,
+                            activeIssue = activeDetailIssue,
+                            parts = effectiveScoreDoc?.parts.orEmpty(),
+                            hasScoreReference = effectiveScoreDoc != null,
+                            playback = state.playback,
+                            playbackAvailable = !state.isArchivedReport,
+                            preferFlats = selectedMeasurePreferFlats,
+                            isActiveIssueResolved = activeDetailIssue != null && activeDetailIssue.id in state.resolvedIssueIds,
+                            chordGuide = chordGuide,
+                            isSplitPane = false,
+                            onToggleIssueResolved = callbacks.onToggleIssueResolved,
+                            onSelectIssue = callbacks.onSelectIssue,
+                            onDismiss = callbacks.onDismissSelection,
+                            onTogglePlayPause = callbacks.onTogglePlayPause,
+                            onSelectPlaybackSource = callbacks.onSelectPlaybackSource,
+                            onToggleReferencePart = callbacks.onToggleReferencePart,
+                            onClearReferenceParts = callbacks.onClearReferenceParts,
+                            onSelectPlaybackSpeed = callbacks.onSelectPlaybackSpeed
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedbackPrimaryPane(
+    state: ClinicUiState,
+    report: AnalysisReport?,
+    effectiveScoreDoc: ScoreDocument?,
+    effectivePdfBitmap: android.graphics.Bitmap?,
+    effectivePdfTotalPages: Int,
+    filteredIssues: List<ClinicIssue>,
+    rehearsalSections: List<RehearsalSectionTarget>,
+    maxMeasureCount: Int,
+    effectiveMeasureNumber: Int?,
+    activeDetailIssue: ClinicIssue?,
+    isSplitPane: Boolean,
+    callbacks: ClinicUiCallbacks,
+    modifier: Modifier = Modifier
+) {
+    val showMinimap = maxMeasureCount >= 2 &&
+        (state.activeFeedbackTab == FeedbackTab.SCORE_CANVAS || state.activeFeedbackTab == FeedbackTab.PDF_OVERLAY)
+    val livePlayingMeasure = if (state.playback.isPlaying) {
+        state.playback.currentPlayingMeasure
+    } else {
+        null
+    }
+
+    Column(modifier = modifier) {
+        if (showMinimap) {
+            SongMinimapScrubber(
+                totalMeasures = maxMeasureCount,
+                issues = filteredIssues,
+                selectedMeasureNumber = effectiveMeasureNumber,
+                currentPlayingMeasure = livePlayingMeasure,
+                loopStartMeasure = state.playback.loopStartMeasure,
+                loopEndMeasure = state.playback.loopEndMeasure,
+                rehearsalSections = rehearsalSections,
+                onSelectMeasure = callbacks.onSelectMeasure
+            )
+        }
+
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -342,11 +560,7 @@ fun FeedbackScreen(
                         pageLayouts = if (state.isArchivedReport) emptyList() else report?.pageLayouts.orEmpty(),
                         issues = filteredIssues,
                         selectedMeasureNumber = effectiveMeasureNumber,
-                        currentPlayingMeasure = if (state.playback.isPlaying) {
-                            state.playback.currentPlayingMeasure
-                        } else {
-                            null
-                        },
+                        currentPlayingMeasure = livePlayingMeasure,
                         loopStartMeasure = state.playback.loopStartMeasure,
                         loopEndMeasure = state.playback.loopEndMeasure,
                         rehearsalSections = rehearsalSections,
@@ -407,7 +621,7 @@ fun FeedbackScreen(
                         resolvedIssueIds = state.resolvedIssueIds,
                         onTapIssue = { issue ->
                             callbacks.onSelectIssue(issue)
-                            if (effectiveScoreDoc != null) {
+                            if (!isSplitPane && effectiveScoreDoc != null) {
                                 callbacks.onSelectFeedbackTab(FeedbackTab.SCORE_CANVAS)
                             }
                         },
@@ -416,29 +630,77 @@ fun FeedbackScreen(
                 }
             }
         }
+    }
+}
 
-        // Docked Measure Detail & A/B Playback Sheet
-        if (effectiveMeasureNumber != null) {
-            MeasureDetailSheet(
-                measureNumber = effectiveMeasureNumber,
-                measureDiagnostic = selectedMeasureDiag,
-                measureIssues = issuesForSelectedMeasure,
-                activeIssue = activeDetailIssue,
-                parts = effectiveScoreDoc?.parts.orEmpty(),
-                hasScoreReference = effectiveScoreDoc != null,
-                playback = state.playback,
-                playbackAvailable = !state.isArchivedReport,
-                preferFlats = selectedMeasurePreferFlats,
-                isActiveIssueResolved = activeDetailIssue != null && activeDetailIssue.id in state.resolvedIssueIds,
-                onToggleIssueResolved = callbacks.onToggleIssueResolved,
-                onSelectIssue = callbacks.onSelectIssue,
-                onDismiss = callbacks.onDismissSelection,
-                onTogglePlayPause = callbacks.onTogglePlayPause,
-                onSelectPlaybackSource = callbacks.onSelectPlaybackSource,
-                onToggleReferencePart = callbacks.onToggleReferencePart,
-                onClearReferenceParts = callbacks.onClearReferenceParts,
-                onSelectPlaybackSpeed = callbacks.onSelectPlaybackSpeed
-            )
+@Composable
+private fun SplitPaneSelectionPrompt(
+    totalIssues: Int,
+    criticalCount: Int,
+    resolvedCount: Int
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SwissColors.NeutralSurface)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "コンダクターデスク詳細",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = SwissColors.Ink
+        )
+        SwissHairlineDivider()
+        Text(
+            text = "左の一覧から指摘事項をタップすると、ここに小節詳細・純正律ボイシングガイド・A/B比較再生パネルが表示されます。",
+            style = MaterialTheme.typography.bodySmall,
+            color = SwissColors.InkSecondary
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SwissColors.Hairline)
+                .background(SwissColors.White)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "表示中",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SwissColors.InkMuted
+                )
+                Text(
+                    text = "${totalIssues}件",
+                    style = MaterialTheme.typography.titleSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "重大",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SwissColors.InkMuted
+                )
+                Text(
+                    text = "${criticalCount}件",
+                    style = MaterialTheme.typography.titleSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                    color = if (criticalCount > 0) SwissColors.SwissRed else SwissColors.Ink
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "確認済",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SwissColors.InkMuted
+                )
+                Text(
+                    text = "${resolvedCount}件",
+                    style = MaterialTheme.typography.titleSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink
+                )
+            }
         }
     }
 }
