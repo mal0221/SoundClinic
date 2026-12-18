@@ -1,6 +1,11 @@
 package com.soundclinic.app.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,6 +76,9 @@ fun PdfOverlayViewer(
     onPickPdf: (() -> Unit)?,
     isArchivedReport: Boolean = false,
     rehearsalSections: List<RehearsalSectionTarget> = emptyList(),
+    currentPlayingMeasure: Int? = null,
+    loopStartMeasure: Int? = null,
+    loopEndMeasure: Int? = null,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -88,6 +96,23 @@ fun PdfOverlayViewer(
     var viewportTransform by remember { mutableStateOf(PdfViewportTransform()) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val latestOnSelectMeasure by rememberUpdatedState(onSelectMeasure)
+
+    // Subtle crisp pulse for live playback measure outline
+    val playheadPulseAlpha = if (currentPlayingMeasure != null) {
+        val infiniteTransition = rememberInfiniteTransition(label = "pdfPlayheadPulse")
+        val animatedAlpha by infiniteTransition.animateFloat(
+            initialValue = 0.65f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 550),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pdfPlayheadAlpha"
+        )
+        animatedAlpha
+    } else {
+        1.0f
+    }
 
     LaunchedEffect(currentPage, totalPages) {
         viewportTransform = PdfViewportTransform()
@@ -481,13 +506,35 @@ fun PdfOverlayViewer(
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f), 0f)
                     )
 
+                    val normLoopRange = if (loopStartMeasure != null && loopEndMeasure != null) {
+                        minOf(loopStartMeasure, loopEndMeasure)..maxOf(loopStartMeasure, loopEndMeasure)
+                    } else {
+                        null
+                    }
+
                     for (box in currentPageBoxes) {
                         val rect = PdfOverlayGeometry.toPixelRect(box, imgRect)
                         val boxIssues = issuesByMeasure[box.measureNumber].orEmpty()
                         val isSelected = box.measureNumber == selectedMeasureNumber
+                        val isPlayingHere = box.measureNumber == currentPlayingMeasure
+                        val isInLoopSpan = normLoopRange != null && box.measureNumber in normLoopRange
 
                         val hasCritical = boxIssues.any { it.severity == IssueSeverity.CRITICAL }
                         val hasWarning = boxIssues.isNotEmpty() && !hasCritical
+
+                        if (isInLoopSpan && !hasCritical && !hasWarning) {
+                            drawRect(
+                                color = SwissColors.Ink.copy(alpha = 0.055f),
+                                topLeft = Offset(rect.left, rect.top),
+                                size = Size(rect.width, rect.height)
+                            )
+                            drawLine(
+                                color = SwissColors.Ink.copy(alpha = 0.55f),
+                                start = Offset(rect.left, rect.top),
+                                end = Offset(rect.right, rect.top),
+                                strokeWidth = 1.5.dp.toPx()
+                            )
+                        }
 
                         if (hasCritical) {
                             drawRect(
@@ -523,12 +570,49 @@ fun PdfOverlayViewer(
                             )
                         }
 
-                        if (isSelected) {
+                        if (isSelected && !isPlayingHere) {
                             drawRect(
                                 color = SwissColors.Ink,
                                 topLeft = Offset(rect.left - 1.5.dp.toPx(), rect.top - 1.5.dp.toPx()),
                                 size = Size(rect.width + 3.dp.toPx(), rect.height + 3.dp.toPx()),
                                 style = Stroke(width = 2.dp.toPx())
+                            )
+                        }
+
+                        if (isPlayingHere) {
+                            drawRect(
+                                color = SwissColors.SwissRed.copy(alpha = 0.14f * playheadPulseAlpha),
+                                topLeft = Offset(rect.left, rect.top),
+                                size = Size(rect.width, rect.height)
+                            )
+                            drawRect(
+                                color = SwissColors.SwissRed.copy(alpha = playheadPulseAlpha),
+                                topLeft = Offset(rect.left - 1.5.dp.toPx(), rect.top - 1.5.dp.toPx()),
+                                size = Size(rect.width + 3.dp.toPx(), rect.height + 3.dp.toPx()),
+                                style = Stroke(width = 3.dp.toPx())
+                            )
+                            val liveLabel = "再生 ${ClinicFormatters.formatMeasureIndex(box.measureNumber)}"
+                            val liveMeasured = textMeasurer.measure(liveLabel, tagStyleCritical)
+                            val padX = 4.dp.toPx()
+                            val padY = 1.dp.toPx()
+                            val badgeW = liveMeasured.size.width + padX * 2
+                            val badgeH = liveMeasured.size.height + padY * 2
+                            val maxBadgeLeft = (imgRect.right - badgeW).coerceAtLeast(imgRect.left)
+                            val badgeLeft = (rect.right - badgeW).coerceIn(imgRect.left, maxBadgeLeft)
+                            // Offset below measure bottom when an issue tag occupies the top edge to avoid overlap.
+                            val badgeTop = if (boxIssues.isNotEmpty()) {
+                                rect.bottom.coerceAtMost((imgRect.bottom - badgeH).coerceAtLeast(imgRect.top))
+                            } else {
+                                (rect.top - badgeH).coerceAtLeast(imgRect.top)
+                            }
+                            drawRect(
+                                color = SwissColors.SwissRed,
+                                topLeft = Offset(badgeLeft, badgeTop),
+                                size = Size(badgeW, badgeH)
+                            )
+                            drawText(
+                                textLayoutResult = liveMeasured,
+                                topLeft = Offset(badgeLeft + padX, badgeTop + padY)
                             )
                         }
 

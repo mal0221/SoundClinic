@@ -25,6 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,8 +37,12 @@ import com.soundclinic.app.ui.components.CheckIcon
 import com.soundclinic.app.ui.components.ChevronLeftIcon
 import com.soundclinic.app.ui.components.InteractiveScoreCanvas
 import com.soundclinic.app.ui.components.MeasureDetailSheet
+import com.soundclinic.app.ui.components.MinusIcon
 import com.soundclinic.app.ui.components.PdfOverlayViewer
+import com.soundclinic.app.ui.components.PlayIcon
+import com.soundclinic.app.ui.components.PlusIcon
 import com.soundclinic.app.ui.components.ScoreCanvasGeometry
+import com.soundclinic.app.ui.components.StopIcon
 import com.soundclinic.app.ui.components.SwissCategoryTag
 import com.soundclinic.app.ui.components.SwissErrorBanner
 import com.soundclinic.app.ui.components.SwissFilterChip
@@ -49,10 +55,13 @@ import com.soundclinic.app.ui.state.ClinicUiCallbacks
 import com.soundclinic.app.ui.state.ClinicUiState
 import com.soundclinic.app.ui.state.FeedbackFilterState
 import com.soundclinic.app.ui.state.FeedbackTab
+import com.soundclinic.app.ui.state.PlaybackSourceUi
+import com.soundclinic.app.ui.state.PlaybackUiState
 import com.soundclinic.app.ui.state.extractOrderedPartFilterNames
 import com.soundclinic.app.ui.state.filterIssues
 import com.soundclinic.app.ui.theme.SwissColors
 import com.soundclinic.app.ui.theme.tabular
+import com.soundclinic.app.viewmodel.AnalysisCoordinator
 import com.soundclinic.model.AnalysisReport
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueCategory
@@ -120,6 +129,15 @@ fun FeedbackScreen(
     }
     val rehearsalSections = remember(effectiveScoreDoc) {
         ScoreCanvasGeometry.extractRehearsalSections(effectiveScoreDoc)
+    }
+    val audioAvailable = !state.isArchivedReport && report != null && state.audioSummary != null
+    val maxMeasureCount = remember(effectiveScoreDoc, report) {
+        maxOf(
+            effectiveScoreDoc?.measures?.maxOfOrNull { it.number } ?: 0,
+            report?.totalMeasures ?: 0,
+            report?.measureDiagnostics?.maxOfOrNull { it.measureNumber } ?: 0,
+            1
+        )
     }
 
     Column(
@@ -272,6 +290,21 @@ fun FeedbackScreen(
         }
         SwissHairlineDivider()
 
+        // Sleek 1-row Swiss A–B measure range loop bar (`区間ループ: m.001 〜 m.004`)
+        if (audioAvailable && state.activeFeedbackTab != FeedbackTab.ANALYTICS) {
+            MeasureRangeLoopBar(
+                playback = state.playback,
+                selectedMeasureNumber = effectiveMeasureNumber,
+                maxMeasure = maxMeasureCount,
+                hasScoreReference = effectiveScoreDoc != null,
+                onSetLoopRange = callbacks.onSetLoopRange,
+                onClearLoopRange = callbacks.onClearLoopRange,
+                onToggleRangePlayback = callbacks.onToggleRangePlayback,
+                onSelectPlaybackSource = callbacks.onSelectPlaybackSource
+            )
+            SwissHairlineDivider()
+        }
+
         // Main diagnostic viewport
         Box(
             modifier = Modifier
@@ -309,6 +342,13 @@ fun FeedbackScreen(
                         pageLayouts = if (state.isArchivedReport) emptyList() else report?.pageLayouts.orEmpty(),
                         issues = filteredIssues,
                         selectedMeasureNumber = effectiveMeasureNumber,
+                        currentPlayingMeasure = if (state.playback.isPlaying) {
+                            state.playback.currentPlayingMeasure
+                        } else {
+                            null
+                        },
+                        loopStartMeasure = state.playback.loopStartMeasure,
+                        loopEndMeasure = state.playback.loopEndMeasure,
                         rehearsalSections = rehearsalSections,
                         onSelectPage = { page ->
                             if (!state.isArchivedReport) {
@@ -398,6 +438,203 @@ fun FeedbackScreen(
                 onToggleReferencePart = callbacks.onToggleReferencePart,
                 onClearReferenceParts = callbacks.onClearReferenceParts,
                 onSelectPlaybackSpeed = callbacks.onSelectPlaybackSpeed
+            )
+        }
+    }
+}
+
+@Composable
+private fun MeasureRangeLoopBar(
+    playback: PlaybackUiState,
+    selectedMeasureNumber: Int?,
+    maxMeasure: Int,
+    hasScoreReference: Boolean,
+    onSetLoopRange: (Int, Int) -> Unit,
+    onClearLoopRange: () -> Unit,
+    onToggleRangePlayback: () -> Unit,
+    onSelectPlaybackSource: (PlaybackSourceUi) -> Unit
+) {
+    val safeMax = maxMeasure.coerceAtLeast(1)
+    val hasExplicitRange = playback.loopStartMeasure != null && playback.loopEndMeasure != null
+    val isRangePlaying = playback.isPlaying && playback.isRangeLoopActive
+    val anchorMeasure = (selectedMeasureNumber ?: playback.loopStartMeasure ?: 1).coerceIn(1, safeMax)
+    val startMeasure = (playback.loopStartMeasure ?: anchorMeasure).coerceIn(1, safeMax)
+    val maxReachableEnd = minOf(safeMax, startMeasure + AnalysisCoordinator.MAX_LOOP_RANGE_MEASURES - 1)
+    val endMeasure = (playback.loopEndMeasure ?: (startMeasure + 3).coerceAtMost(maxReachableEnd))
+        .coerceIn(startMeasure, maxReachableEnd)
+
+    val canShrink = endMeasure > startMeasure
+    val canExpand = endMeasure < maxReachableEnd
+
+    val sourceShortLabel = when {
+        !hasScoreReference -> "録音"
+        playback.source == PlaybackSourceUi.RECORDING -> "録音"
+        playback.source == PlaybackSourceUi.MIX -> "重ね"
+        else -> "お手本"
+    }
+    val nextSource = when (playback.source) {
+        PlaybackSourceUi.RECORDING -> PlaybackSourceUi.MIX
+        PlaybackSourceUi.MIX -> PlaybackSourceUi.REFERENCE
+        PlaybackSourceUi.REFERENCE -> PlaybackSourceUi.RECORDING
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SwissColors.NeutralSurface)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Compact Play / Stop toggle
+        Box(
+            modifier = Modifier
+                .semantics {
+                    contentDescription = if (isRangePlaying) "区間ループ再生を停止" else "区間ループ再生を開始"
+                }
+                .background(if (isRangePlaying) SwissColors.SwissRed else SwissColors.Ink)
+                .clickable(onClick = onToggleRangePlayback)
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isRangePlaying) {
+                StopIcon(color = SwissColors.White, size = 10.dp)
+            } else {
+                PlayIcon(color = SwissColors.White, size = 10.dp)
+            }
+        }
+
+        // Active span readout (`区間ループ: m.001 〜 m.004`)
+        Text(
+            text = "区間ループ: ${ClinicFormatters.formatMeasureIndex(startMeasure)} 〜 ${ClinicFormatters.formatMeasureIndex(endMeasure)}",
+            style = MaterialTheme.typography.labelMedium.tabular().copy(
+                fontWeight = if (hasExplicitRange || isRangePlaying) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (isRangePlaying) SwissColors.SwissRed else SwissColors.Ink,
+            maxLines = 1,
+            softWrap = false
+        )
+
+        // Compact `-` / `+` end-measure step controls
+        Row(
+            modifier = Modifier
+                .border(1.dp, SwissColors.Ink)
+                .background(SwissColors.White),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .semantics { contentDescription = "ループ終了小節を1小節短くする" }
+                    .clickable(enabled = canShrink) {
+                        onSetLoopRange(startMeasure, (endMeasure - 1).coerceAtLeast(startMeasure))
+                    }
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                MinusIcon(
+                    color = if (canShrink) SwissColors.Ink else SwissColors.InkMuted,
+                    size = 10.dp
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(SwissColors.Ink)
+            )
+            Box(
+                modifier = Modifier
+                    .semantics { contentDescription = "ループ終了小節を1小節延ばす" }
+                    .clickable(enabled = canExpand) {
+                        onSetLoopRange(startMeasure, (endMeasure + 1).coerceAtMost(maxReachableEnd))
+                    }
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                PlusIcon(
+                    color = if (canExpand) SwissColors.Ink else SwissColors.InkMuted,
+                    size = 10.dp
+                )
+            }
+        }
+
+        // Quick 4-measure / 8-measure span presets anchored at selected measure
+        val preset4End = (anchorMeasure + 3).coerceAtMost(safeMax)
+        val preset8End = (anchorMeasure + 7).coerceAtMost(safeMax)
+        val is4Selected = hasExplicitRange && startMeasure == anchorMeasure && endMeasure == preset4End
+        val is8Selected = hasExplicitRange && startMeasure == anchorMeasure && endMeasure == preset8End && preset8End > preset4End
+
+        SwissFilterChip(
+            label = "4小節",
+            selected = is4Selected,
+            onClick = { onSetLoopRange(anchorMeasure, preset4End) }
+        )
+        if (safeMax > 4) {
+            SwissFilterChip(
+                label = "8小節",
+                selected = is8Selected,
+                onClick = { onSetLoopRange(anchorMeasure, preset8End) }
+            )
+        }
+
+        if (hasExplicitRange) {
+            Box(
+                modifier = Modifier
+                    .border(1.dp, SwissColors.Hairline)
+                    .background(SwissColors.White)
+                    .clickable(onClick = onClearLoopRange)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "解除",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SwissColors.InkSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(18.dp)
+                .background(SwissColors.Hairline)
+        )
+
+        // Quick 3-way playback mode indicator (`録音 / 重ね / お手本`)
+        Box(
+            modifier = Modifier
+                .border(
+                    1.dp,
+                    if (hasScoreReference && playback.source == PlaybackSourceUi.MIX) SwissColors.SwissRed else SwissColors.Ink
+                )
+                .background(
+                    when {
+                        !hasScoreReference -> SwissColors.White
+                        playback.source == PlaybackSourceUi.MIX -> SwissColors.SwissRed
+                        playback.source == PlaybackSourceUi.REFERENCE -> SwissColors.Ink
+                        else -> SwissColors.White
+                    }
+                )
+                .clickable(enabled = hasScoreReference) {
+                    onSelectPlaybackSource(nextSource)
+                }
+                .padding(horizontal = 7.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = sourceShortLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = when {
+                    !hasScoreReference -> SwissColors.InkSecondary
+                    playback.source == PlaybackSourceUi.RECORDING -> SwissColors.Ink
+                    else -> SwissColors.White
+                },
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

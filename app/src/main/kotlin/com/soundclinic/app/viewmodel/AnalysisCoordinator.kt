@@ -351,6 +351,97 @@ class AnalysisCoordinator(
         )
     }
 
+    /**
+     * Computes exact aligned recording and score playback bounds for a custom A–B measure range
+     * loop (`m.A 〜 m.B`).
+     *
+     * Normalizes inverted bounds (`endMeasure < startMeasure`), clamps into `1..maxMeasure`,
+     * and caps the span safely to [MAX_LOOP_RANGE_MEASURES] (32 measures) to bound reference
+     * synthesis memory usage.
+     */
+    fun computeMeasureRangeWindow(
+        startMeasure: Int,
+        endMeasure: Int,
+        report: AnalysisReport,
+        score: ScoreDocument?,
+        audioDurationSec: Double? = null
+    ): PlaybackWindow {
+        val maxAudioDur = resolveMaxAudioDuration(report, score, audioDurationSec)
+        val maxScoreDur = resolveMaxScoreDuration(report, score, maxAudioDur)
+        if (maxAudioDur <= 0.0 && maxScoreDur <= 0.0) {
+            return PlaybackWindow(
+                audioStartSec = 0.0,
+                audioEndSec = 0.0,
+                scoreStartSec = 0.0,
+                scoreEndSec = 0.0
+            )
+        }
+
+        val sortedScoreMeasures = score?.measures.orEmpty().sortedBy { it.number }
+        val maxMeasure = maxOf(
+            sortedScoreMeasures.maxOfOrNull { it.number } ?: 0,
+            report.totalMeasures,
+            report.measureDiagnostics.maxOfOrNull { it.measureNumber } ?: 0,
+            report.alignmentCurve.maxOfOrNull { it.measureNumber } ?: 0,
+            1
+        )
+
+        val lo = minOf(startMeasure, endMeasure).coerceIn(1, maxMeasure)
+        val rawHi = maxOf(startMeasure, endMeasure).coerceIn(1, maxMeasure)
+        val hi = minOf(rawHi, lo + MAX_LOOP_RANGE_MEASURES - 1).coerceAtMost(maxMeasure)
+
+        val rawAudioRange: Pair<Double, Double>
+        val rawScoreRange: Pair<Double, Double>
+
+        val rangeScoreMeasures = sortedScoreMeasures.filter { it.number in lo..hi }
+        if (rangeScoreMeasures.isNotEmpty()) {
+            val sStart = rangeScoreMeasures.first().startSec.coerceAtLeast(0.0)
+            val lastMeasure = rangeScoreMeasures.last()
+            val sEnd = (lastMeasure.startSec + lastMeasure.durationSec).coerceAtLeast(sStart)
+            rawScoreRange = sStart to sEnd
+            rawAudioRange = mapScoreRangeToAudioForMeasures(
+                scoreStartSec = sStart,
+                scoreEndSec = sEnd,
+                startMeasure = lo,
+                endMeasure = hi,
+                alignmentCurve = report.alignmentCurve
+            )
+        } else {
+            val startRange = estimateAudioOnlyMeasureRange(
+                measureNumber = lo,
+                report = report,
+                maxAudioDur = maxAudioDur
+            )
+            val endRange = estimateAudioOnlyMeasureRange(
+                measureNumber = hi,
+                report = report,
+                maxAudioDur = maxAudioDur
+            )
+            val audioLo = minOf(startRange.first, endRange.first).coerceAtLeast(0.0)
+            val audioHi = maxOf(startRange.second, endRange.second, audioLo)
+            rawAudioRange = audioLo to audioHi
+            rawScoreRange = audioLo to audioHi
+        }
+
+        val (clampedAudioStart, clampedAudioEnd) = clampExactRange(
+            rawStartSec = rawAudioRange.first,
+            rawEndSec = rawAudioRange.second,
+            maxDurationSec = maxAudioDur
+        )
+        val (clampedScoreStart, clampedScoreEnd) = clampExactRange(
+            rawStartSec = rawScoreRange.first,
+            rawEndSec = rawScoreRange.second,
+            maxDurationSec = maxScoreDur
+        )
+
+        return PlaybackWindow(
+            audioStartSec = clampedAudioStart,
+            audioEndSec = clampedAudioEnd,
+            scoreStartSec = clampedScoreStart,
+            scoreEndSec = clampedScoreEnd
+        )
+    }
+
     internal fun sanitizeProgress(
         stage: AnalysisStage,
         stageProgress: Float,
@@ -398,6 +489,27 @@ class AnalysisCoordinator(
         }
 
         // Guarantee a positive non-empty window when duration > 0.
+        val minSpan = minOf(MIN_WINDOW_SPAN_SEC, maxDurationSec)
+        val expandedStart = (clampedEnd - minSpan).coerceAtLeast(0.0)
+        val expandedEnd = (expandedStart + minSpan).coerceAtMost(maxDurationSec)
+        return expandedStart to expandedEnd
+    }
+
+    private fun clampExactRange(
+        rawStartSec: Double,
+        rawEndSec: Double,
+        maxDurationSec: Double
+    ): Pair<Double, Double> {
+        if (!maxDurationSec.isFinite() || maxDurationSec <= 0.0) {
+            return 0.0 to 0.0
+        }
+        val finiteStart = if (rawStartSec.isFinite()) rawStartSec.coerceAtLeast(0.0) else 0.0
+        val finiteEnd = if (rawEndSec.isFinite()) rawEndSec.coerceAtLeast(0.0) else finiteStart
+        val clampedEnd = maxOf(finiteStart, finiteEnd).coerceIn(0.0, maxDurationSec)
+        val clampedStart = minOf(finiteStart, finiteEnd).coerceIn(0.0, clampedEnd)
+        if (clampedEnd > clampedStart) {
+            return clampedStart to clampedEnd
+        }
         val minSpan = minOf(MIN_WINDOW_SPAN_SEC, maxDurationSec)
         val expandedStart = (clampedEnd - minSpan).coerceAtLeast(0.0)
         val expandedEnd = (expandedStart + minSpan).coerceAtMost(maxDurationSec)
@@ -461,6 +573,37 @@ class AnalysisCoordinator(
         return mappedStart to (mappedStart + fallbackSpan)
     }
 
+    private fun mapScoreRangeToAudioForMeasures(
+        scoreStartSec: Double,
+        scoreEndSec: Double,
+        startMeasure: Int,
+        endMeasure: Int,
+        alignmentCurve: List<BeatAlignmentPoint>
+    ): Pair<Double, Double> {
+        val loScore = minOf(scoreStartSec, scoreEndSec).coerceAtLeast(0.0)
+        val hiScore = maxOf(scoreStartSec, scoreEndSec).coerceAtLeast(loScore)
+        if (alignmentCurve.isEmpty()) {
+            return loScore to hiScore
+        }
+        val sorted = alignmentCurve.sortedBy { it.scoreSec }
+        val mappedStart = interpolateAudioTime(sorted, loScore)
+        val mappedEnd = interpolateAudioTime(sorted, hiScore)
+        if (mappedEnd > mappedStart + 0.02) {
+            return mappedStart to mappedEnd
+        }
+
+        val rangePoints = sorted.filter { it.measureNumber in startMeasure..endMeasure }
+        if (rangePoints.isNotEmpty()) {
+            val minAudio = rangePoints.minOf { it.audioSec }
+            val maxAudio = rangePoints.maxOf { it.audioSec }
+            val span = max(maxAudio - minAudio, hiScore - loScore)
+            return minAudio to (minAudio + span)
+        }
+
+        val fallbackSpan = (hiScore - loScore).coerceAtLeast(MIN_CORE_SPAN_SEC)
+        return mappedStart to (mappedStart + fallbackSpan)
+    }
+
     private fun interpolateAudioTime(
         sortedCurve: List<BeatAlignmentPoint>,
         targetScoreSec: Double
@@ -493,13 +636,7 @@ class AnalysisCoordinator(
     ): Pair<Double, Double> {
         if (maxAudioDur <= 0.0) return 0.0 to 0.0
 
-        val matchingIssues = report.issues.filter { it.measureNumber == measureNumber }
-        if (matchingIssues.isNotEmpty()) {
-            val start = matchingIssues.minOf { it.audioStartSec }
-            val end = matchingIssues.maxOf { it.audioEndSec }
-            return start to max(end, start + MIN_CORE_SPAN_SEC)
-        }
-
+        // Prefer alignmentCurve beat spans over narrow per-issue timestamps.
         val matchingPoints = report.alignmentCurve.filter { it.measureNumber == measureNumber }
         if (matchingPoints.isNotEmpty()) {
             val start = matchingPoints.minOf { it.audioSec }
@@ -510,6 +647,13 @@ class AnalysisCoordinator(
                 DEFAULT_MEASURE_FALLBACK_SEC
             }
             return start to max(end, start + measureSpan)
+        }
+
+        val matchingIssues = report.issues.filter { it.measureNumber == measureNumber }
+        if (matchingIssues.isNotEmpty()) {
+            val start = matchingIssues.minOf { it.audioStartSec }
+            val end = matchingIssues.maxOf { it.audioEndSec }
+            return start to max(end, start + MIN_CORE_SPAN_SEC)
         }
 
         if (report.totalMeasures > 0) {
@@ -525,6 +669,7 @@ class AnalysisCoordinator(
     companion object {
         const val LEAD_IN_SEC: Double = 0.4
         const val TAIL_SEC: Double = 0.5
+        const val MAX_LOOP_RANGE_MEASURES: Int = 32
 
         private const val STAGE_SCORE_END: Float = 0.15f
         private const val STAGE_DECODE_END: Float = 0.30f
