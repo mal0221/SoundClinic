@@ -18,6 +18,7 @@ enum class AppScreen {
 enum class FeedbackTab {
     SCORE_CANVAS,
     PDF_OVERLAY,
+    ANALYTICS,
     ISSUE_LIST
 }
 

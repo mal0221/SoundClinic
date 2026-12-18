@@ -1,0 +1,433 @@
+package com.soundclinic.app.ui
+
+import com.soundclinic.app.ui.components.AnalyticsChartGeometry
+import com.soundclinic.app.ui.components.ChartPlotBounds
+import com.soundclinic.app.ui.components.PartHealthAggregator
+import com.soundclinic.app.ui.components.RehearsalScoreCalculator
+import com.soundclinic.app.ui.components.ScoreCanvasGeometry
+import com.soundclinic.app.ui.state.extractOrderedPartFilterNames
+import com.soundclinic.model.AnalysisMode
+import com.soundclinic.model.AnalysisReport
+import com.soundclinic.model.AttributionConfidence
+import com.soundclinic.model.ClinicIssue
+import com.soundclinic.model.IssueCategory
+import com.soundclinic.model.IssueSeverity
+import com.soundclinic.model.IssueType
+import com.soundclinic.model.MeasureDiagnostic
+import com.soundclinic.model.MeasureInfo
+import com.soundclinic.model.ScoreDocument
+import com.soundclinic.model.ScoreFormat
+import com.soundclinic.model.ScorePart
+import com.soundclinic.model.TimeSignature
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AnalyticsChartsAndScoreTest {
+
+    private fun sevenPartScore(): ScoreDocument {
+        val parts = listOf(
+            ScorePart(id = "P1", name = "Lead", shortName = "Lead", clef = "G"),
+            ScorePart(id = "P2", name = "1st-1", shortName = "1st-1", clef = "G"),
+            ScorePart(id = "P3", name = "1st-2", shortName = "1st-2", clef = "G"),
+            ScorePart(id = "P4", name = "2nd", shortName = "2nd", clef = "G"),
+            ScorePart(id = "P5", name = "3rd-1", shortName = "3rd-1", clef = "G8vb", octaveShift = -1),
+            ScorePart(id = "P6", name = "3rd-2", shortName = "3rd-2", clef = "G8vb", octaveShift = -1),
+            ScorePart(id = "P7", name = "Bass", shortName = "Bass", clef = "F")
+        )
+        val measures = (1..8).map { num ->
+            MeasureInfo(
+                number = num,
+                startSec = (num - 1) * 1.5,
+                durationSec = 1.5,
+                timeSignature = TimeSignature(4, 4),
+                tempoBpm = 160.0,
+                rehearsalMark = when (num) {
+                    1 -> "Intro"
+                    5 -> "1A"
+                    else -> null
+                }
+            )
+        }
+        return ScoreDocument(
+            title = "Seven-Part A Cappella",
+            format = ScoreFormat.MUSIC_XML,
+            parts = parts,
+            measures = measures,
+            notes = emptyList(),
+            totalDurationSec = 12.0
+        )
+    }
+
+    private fun issue(
+        id: String,
+        category: IssueCategory = IssueCategory.HARMONY,
+        type: IssueType = IssueType.HARMONY_FLAT,
+        severity: IssueSeverity = IssueSeverity.WARNING,
+        measureNumber: Int = 1,
+        beatInMeasure: Double = 0.0,
+        attributedParts: List<String> = emptyList(),
+        confidence: AttributionConfidence = if (attributedParts.isEmpty()) {
+            AttributionConfidence.ENSEMBLE
+        } else {
+            AttributionConfidence.HIGH
+        },
+        deviationCents: Double? = null,
+        deviationMs: Double? = null
+    ): ClinicIssue = ClinicIssue(
+        id = id,
+        category = category,
+        type = type,
+        severity = severity,
+        measureNumber = measureNumber,
+        beatInMeasure = beatInMeasure,
+        scoreStartSec = (measureNumber - 1) * 1.5,
+        scoreEndSec = (measureNumber - 1) * 1.5 + 0.75,
+        audioStartSec = (measureNumber - 1) * 1.5,
+        audioEndSec = (measureNumber - 1) * 1.5 + 0.75,
+        deviationCents = deviationCents,
+        deviationMs = deviationMs,
+        attributedParts = attributedParts,
+        attributionConfidence = confidence,
+        titleJa = "指摘 $id",
+        detailJa = "詳細",
+        adviceJa = "助言"
+    )
+
+    private fun report(
+        totalMeasures: Int,
+        issues: List<ClinicIssue>,
+        diagnostics: List<MeasureDiagnostic>,
+        overallPitchDriftCents: Double? = 0.0,
+        averageBpm: Double? = 185.0,
+        expectedBpm: Double? = 185.0,
+        alignmentConfidence: Float = 0.92f
+    ): AnalysisReport = AnalysisReport(
+        id = "rep-1",
+        mode = AnalysisMode.SCORE_GUIDED,
+        scoreTitle = "Test Song",
+        audioFileName = "take1.wav",
+        analysisDurationMs = 1200L,
+        alignmentConfidence = alignmentConfidence,
+        overallPitchDriftCents = overallPitchDriftCents,
+        averageBpm = averageBpm,
+        expectedBpm = expectedBpm,
+        totalMeasures = totalMeasures,
+        issues = issues,
+        measureDiagnostics = diagnostics,
+        alignmentCurve = emptyList(),
+        pageLayouts = emptyList()
+    )
+
+    // --- 1. RehearsalScoreCalculator tests ---
+
+    @Test
+    fun rehearsalScoreCalculator_cleanZeroIssueReportScoresNear100() {
+        val cleanDiagnostics = (1..32).map { m ->
+            MeasureDiagnostic(measureNumber = m, pitchDriftCents = 1.5, localBpm = 185.0)
+        }
+        val cleanReport = report(
+            totalMeasures = 32,
+            issues = emptyList(),
+            diagnostics = cleanDiagnostics,
+            overallPitchDriftCents = 1.5,
+            averageBpm = 185.0,
+            expectedBpm = 185.0,
+            alignmentConfidence = 0.96f
+        )
+
+        val score = RehearsalScoreCalculator.compute(cleanReport)
+        assertEquals(100, score.overallScore)
+        assertEquals(100, score.pitchScore)
+        assertEquals(100, score.rhythmScore)
+        assertEquals(100, score.ensembleScore)
+        assertEquals("S", score.gradeLabel)
+        assertTrue(score.summaryJa.isNotBlank())
+    }
+
+    @Test
+    fun rehearsalScoreCalculator_heavyCriticalReportScoresLow() {
+        val heavyIssues = buildList {
+            for (m in 1..16) {
+                add(
+                    issue(
+                        id = "h-$m",
+                        category = IssueCategory.HARMONY,
+                        type = IssueType.HARMONY_CHORD_DRIFT,
+                        severity = IssueSeverity.CRITICAL,
+                        measureNumber = m,
+                        deviationCents = -42.0
+                    )
+                )
+                add(
+                    issue(
+                        id = "r-$m",
+                        category = IssueCategory.RHYTHM,
+                        type = IssueType.RHYTHM_RUSHING,
+                        severity = IssueSeverity.CRITICAL,
+                        measureNumber = m,
+                        deviationMs = -95.0
+                    )
+                )
+            }
+        }
+        val heavyDiagnostics = (1..16).map { m ->
+            MeasureDiagnostic(
+                measureNumber = m,
+                pitchDriftCents = -42.0,
+                localBpm = 212.0,
+                worstSeverity = IssueSeverity.CRITICAL
+            )
+        }
+        val badReport = report(
+            totalMeasures = 16,
+            issues = heavyIssues,
+            diagnostics = heavyDiagnostics,
+            overallPitchDriftCents = -42.0,
+            averageBpm = 212.0,
+            expectedBpm = 185.0,
+            alignmentConfidence = 0.40f
+        )
+
+        val score = RehearsalScoreCalculator.compute(badReport)
+        assertTrue("Expected low overall score (< 35), was ${score.overallScore}", score.overallScore < 35)
+        assertTrue("Expected low pitch score (< 35), was ${score.pitchScore}", score.pitchScore < 35)
+        assertTrue("Expected low rhythm score (< 35), was ${score.rhythmScore}", score.rhythmScore < 35)
+        assertTrue("Expected low ensemble score (< 35), was ${score.ensembleScore}", score.ensembleScore < 35)
+        assertEquals("D", score.gradeLabel)
+    }
+
+    @Test
+    fun rehearsalScoreCalculator_handlesEmptyAndNonFiniteInputsSafely() {
+        val emptyReport = report(
+            totalMeasures = 0,
+            issues = emptyList(),
+            diagnostics = emptyList(),
+            overallPitchDriftCents = null,
+            averageBpm = null,
+            expectedBpm = null,
+            alignmentConfidence = 0f
+        )
+        val emptyScore = RehearsalScoreCalculator.compute(emptyReport)
+        assertTrue(emptyScore.overallScore in 0..100)
+        assertTrue(emptyScore.pitchScore in 0..100)
+        assertTrue(emptyScore.rhythmScore in 0..100)
+        assertTrue(emptyScore.ensembleScore in 0..100)
+
+        // Direct non-finite stress test (NaN / Infinity)
+        val nanScore = RehearsalScoreCalculator.computeFromRaw(
+            totalMeasures = 0,
+            issues = emptyList(),
+            measurePitchDrifts = listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY),
+            overallPitchDriftCents = Double.NaN,
+            measureLocalBpms = listOf(Double.NaN, -10.0, Double.POSITIVE_INFINITY),
+            referenceBpm = Double.NaN,
+            alignmentConfidence = Float.NaN
+        )
+        assertTrue(nanScore.overallScore in 0..100)
+        assertTrue(nanScore.pitchScore in 0..100)
+        assertTrue(nanScore.rhythmScore in 0..100)
+        assertTrue(nanScore.ensembleScore in 0..100)
+        assertTrue(nanScore.gradeLabel.isNotBlank())
+    }
+
+    // --- 2. AnalyticsChartGeometry tests ---
+
+    @Test
+    fun analyticsChartGeometry_tapXToMeasureCoversEmptySingle201AndNaN() {
+        val bounds = ChartPlotBounds(left = 50f, top = 20f, right = 450f, bottom = 180f)
+
+        // Empty diagnostics -> null
+        assertNull(AnalyticsChartGeometry.tapXToMeasure(100f, emptyList(), bounds))
+
+        // Non-finite taps -> null
+        val measures201 = (1..201).toList()
+        assertNull(AnalyticsChartGeometry.tapXToMeasure(Float.NaN, measures201, bounds))
+        assertNull(AnalyticsChartGeometry.tapXToMeasure(Float.POSITIVE_INFINITY, measures201, bounds))
+        assertNull(AnalyticsChartGeometry.tapXToMeasure(Float.NEGATIVE_INFINITY, measures201, bounds))
+
+        // Zero-width bounds -> null
+        val zeroBounds = ChartPlotBounds(left = 50f, top = 20f, right = 50f, bottom = 180f)
+        assertNull(AnalyticsChartGeometry.tapXToMeasure(50f, measures201, zeroBounds))
+
+        // Single measure -> always maps to that single measure
+        assertEquals(7, AnalyticsChartGeometry.tapXToMeasure(50f, listOf(7), bounds))
+        assertEquals(7, AnalyticsChartGeometry.tapXToMeasure(250f, listOf(7), bounds))
+        assertEquals(7, AnalyticsChartGeometry.tapXToMeasure(450f, listOf(7), bounds))
+
+        // 201 measures (m.001..m.201) across 400px plot width
+        assertEquals(1, AnalyticsChartGeometry.tapXToMeasure(50f, measures201, bounds))
+        assertEquals(1, AnalyticsChartGeometry.tapXToMeasure(0f, measures201, bounds)) // clamped left
+        assertEquals(101, AnalyticsChartGeometry.tapXToMeasure(250f, measures201, bounds)) // exact midpoint
+        assertEquals(201, AnalyticsChartGeometry.tapXToMeasure(450f, measures201, bounds))
+        assertEquals(201, AnalyticsChartGeometry.tapXToMeasure(600f, measures201, bounds)) // clamped right
+
+        // Quarter point (50 + 100 = 150px) -> 1 + 0.25 * 200 = 51
+        assertEquals(51, AnalyticsChartGeometry.tapXToMeasure(150f, measures201, bounds))
+    }
+
+    @Test
+    fun analyticsChartGeometry_axisRangesHandleNormalAndNonFiniteData() {
+        val (pMin, pMax) = AnalyticsChartGeometry.pitchYRange(listOf(-12.0, 28.0, Double.NaN))
+        assertTrue(pMin < -25.0 && pMax > 25.0)
+        assertEquals(-pMin, pMax, 0.001)
+
+        val (tMin, tMax) = AnalyticsChartGeometry.tempoYRange(listOf(180.0, 196.0, Double.NaN), 185.0)
+        assertTrue(tMin < 177.0 && tMax > 196.0)
+    }
+
+    // --- 3. ScoreCanvasGeometry part-targeted lookup & top-rail tag consolidation ---
+
+    @Test
+    fun scoreCanvasGeometry_partTargetedRowLookupTargetsOnlyAttributedStaves() {
+        val score = sevenPartScore()
+        val layout = ScoreCanvasGeometry.computeLayout(score)
+
+        // Part-targeted issue attributed to Bass and 1st-1 (given in reverse order)
+        val targetedIssue = issue(
+            id = "wrong-tone",
+            category = IssueCategory.HARMONY,
+            type = IssueType.HARMONY_WRONG_TONE,
+            severity = IssueSeverity.CRITICAL,
+            measureNumber = 2,
+            attributedParts = listOf("Bass", "1st-1"),
+            confidence = AttributionConfidence.HIGH
+        )
+        assertFalse(ScoreCanvasGeometry.isEnsembleWideIssue(targetedIssue))
+        val targetBands = ScoreCanvasGeometry.resolveTargetStaffBands(layout, targetedIssue)
+        // Resolved strictly in score order: 1st-1 before Bass, and ONLY those 2 staves
+        assertEquals(listOf("1st-1", "Bass"), targetBands.map { it.partName })
+
+        // Ensemble issue types always resolve to full-height ensemble mode (empty targetBands)
+        for (ensembleType in listOf(
+            IssueType.HARMONY_CHORD_DRIFT,
+            IssueType.RHYTHM_RUSHING,
+            IssueType.RHYTHM_DRAGGING,
+            IssueType.RHYTHM_ENSEMBLE_SPREAD
+        )) {
+            val ensIssue = issue(
+                id = "ens-${ensembleType.name}",
+                category = if (ensembleType == IssueType.HARMONY_CHORD_DRIFT) {
+                    IssueCategory.HARMONY
+                } else {
+                    IssueCategory.RHYTHM
+                },
+                type = ensembleType,
+                severity = IssueSeverity.WARNING,
+                measureNumber = 3,
+                attributedParts = listOf("Bass"),
+                confidence = AttributionConfidence.MEDIUM
+            )
+            assertTrue(ScoreCanvasGeometry.isEnsembleWideIssue(ensIssue))
+            assertTrue(ScoreCanvasGeometry.resolveTargetStaffBands(layout, ensIssue).isEmpty())
+        }
+    }
+
+    @Test
+    fun scoreCanvasGeometry_topRailTagConsolidationProducesSingleNonOverlappingBadgePerMeasure() {
+        val multiMeasureIssues = listOf(
+            // Measure 4 has 3 issues: WARNING +27¢, CRITICAL 誤音, WARNING 欠音
+            issue(
+                id = "m4-a",
+                type = IssueType.HARMONY_SHARP,
+                severity = IssueSeverity.WARNING,
+                measureNumber = 4,
+                beatInMeasure = 0.0,
+                deviationCents = 27.0,
+                attributedParts = listOf("3rd-1")
+            ),
+            issue(
+                id = "m4-b",
+                type = IssueType.HARMONY_WRONG_TONE,
+                severity = IssueSeverity.CRITICAL,
+                measureNumber = 4,
+                beatInMeasure = 1.0,
+                attributedParts = listOf("Bass")
+            ),
+            issue(
+                id = "m4-c",
+                type = IssueType.HARMONY_MISSING_TONE,
+                severity = IssueSeverity.WARNING,
+                measureNumber = 4,
+                beatInMeasure = 2.0,
+                attributedParts = listOf("2nd")
+            ),
+            // Measure 6 has 1 issue
+            issue(
+                id = "m6-a",
+                type = IssueType.HARMONY_FLAT,
+                severity = IssueSeverity.WARNING,
+                measureNumber = 6,
+                beatInMeasure = 0.5,
+                deviationCents = -22.0,
+                attributedParts = listOf("Lead")
+            )
+        )
+
+        val tags = ScoreCanvasGeometry.buildTopRailTags(multiMeasureIssues)
+        // Strictly 1 tag per measure (2 distinct measures -> 2 tags total, zero collisions)
+        assertEquals(2, tags.size)
+
+        val tagM4 = tags[4]
+        assertNotNull(tagM4)
+        assertEquals("m4-b", tagM4!!.primaryIssue.id)
+        assertEquals(IssueSeverity.CRITICAL, tagM4.severity)
+        assertEquals("誤音", tagM4.primaryLabel)
+        assertEquals(2, tagM4.extraCount)
+        assertEquals("誤音 +2", tagM4.displayLabel)
+
+        val tagM6 = tags[6]
+        assertNotNull(tagM6)
+        assertEquals("-22¢", tagM6!!.displayLabel)
+        assertEquals(0, tagM6.extraCount)
+        assertEquals(IssueSeverity.WARNING, tagM6.severity)
+    }
+
+    // --- 4. Score-ordered part filter chips & PartHealthAggregator ---
+
+    @Test
+    fun partFilterOrdering_matchesScoreDocumentPartsOrderLeadToBass() {
+        val score = sevenPartScore()
+        // Issues appear in scrambled order starting with 3rd-1, 3rd-2, Bass (never Lead first!)
+        val scrambledIssues = listOf(
+            issue(id = "i1", measureNumber = 1, attributedParts = listOf("3rd-1")),
+            issue(id = "i2", measureNumber = 2, attributedParts = listOf("3rd-2")),
+            issue(id = "i3", measureNumber = 3, attributedParts = listOf("Bass")),
+            issue(id = "i4", measureNumber = 5, attributedParts = listOf("Lead"))
+        )
+
+        val ordered = extractOrderedPartFilterNames(scrambledIssues, score.parts)
+        assertEquals(
+            listOf("Lead", "1st-1", "1st-2", "2nd", "3rd-1", "3rd-2", "Bass"),
+            ordered
+        )
+
+        // Fallback when scoreDocument == null (empty scoreParts) preserves distinct attributedParts
+        val fallback = extractOrderedPartFilterNames(scrambledIssues, emptyList())
+        assertEquals(listOf("3rd-1", "3rd-2", "Bass", "Lead"), fallback)
+
+        // PartHealthAggregator preserves exact score order + appends 全体アンサンブル
+        val withEnsemble = scrambledIssues + issue(
+            id = "i-ens",
+            category = IssueCategory.RHYTHM,
+            type = IssueType.RHYTHM_RUSHING,
+            severity = IssueSeverity.CRITICAL,
+            measureNumber = 6,
+            attributedParts = emptyList()
+        )
+        val rows = PartHealthAggregator.buildRows(withEnsemble, score.parts)
+        assertEquals(
+            listOf("Lead", "1st-1", "1st-2", "2nd", "3rd-1", "3rd-2", "Bass", PartHealthAggregator.ENSEMBLE_LABEL_JA),
+            rows.map { it.displayLabel }
+        )
+        assertEquals(1, rows.first { it.partName == "Lead" }.harmonyCount)
+        assertEquals(0, rows.first { it.partName == "1st-1" }.totalCount)
+        val ensRow = rows.last()
+        assertNull(ensRow.partName)
+        assertEquals(1, ensRow.rhythmCount)
+        assertEquals(1, ensRow.criticalCount)
+    }
+}

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.soundclinic.app.ui.components.AnalyticsChartsView
 import com.soundclinic.app.ui.components.ChevronLeftIcon
 import com.soundclinic.app.ui.components.InteractiveScoreCanvas
 import com.soundclinic.app.ui.components.MeasureDetailSheet
@@ -43,7 +43,7 @@ import com.soundclinic.app.ui.state.ClinicUiCallbacks
 import com.soundclinic.app.ui.state.ClinicUiState
 import com.soundclinic.app.ui.state.FeedbackFilterState
 import com.soundclinic.app.ui.state.FeedbackTab
-import com.soundclinic.app.ui.state.extractAttributedPartNames
+import com.soundclinic.app.ui.state.extractOrderedPartFilterNames
 import com.soundclinic.app.ui.state.filterIssues
 import com.soundclinic.app.ui.theme.SwissColors
 import com.soundclinic.app.ui.theme.tabular
@@ -55,8 +55,8 @@ import com.soundclinic.model.IssueSeverity
 /**
  * Main Swiss diagnostic feedback workspace hosting:
  * - Summary telemetry strip (pitch drift, BPM, harmony/rhythm counts, warnings)
- * - 3-segment switcher (`楽譜` | `PDF原譜` | `指摘一覧`) + filter controls
- * - Active viewport ([InteractiveScoreCanvas], [PdfOverlayViewer], or dense tabular IssueList)
+ * - 4-segment switcher (`楽譜` | `PDF原譜` | `推移` | `一覧`) + score-ordered filter controls
+ * - Active viewport ([InteractiveScoreCanvas], [PdfOverlayViewer], [AnalyticsChartsView], or dense tabular IssueList)
  * - Docked [MeasureDetailSheet] with one-touch Recording <-> Reference A/B playback
  */
 @Composable
@@ -70,8 +70,11 @@ fun FeedbackScreen(
     val filteredIssues = remember(allIssues, state.filterState) {
         filterIssues(allIssues, state.filterState)
     }
-    val attributedParts = remember(allIssues) {
-        extractAttributedPartNames(allIssues)
+    val orderedPartNames = remember(allIssues, state.scoreDocument) {
+        extractOrderedPartFilterNames(
+            issues = allIssues,
+            scoreParts = state.scoreDocument?.parts.orEmpty()
+        )
     }
 
     val selectedIssue = remember(allIssues, state.selectedIssueId) {
@@ -176,7 +179,7 @@ fun FeedbackScreen(
             }
         }
 
-        // 3-segment Swiss view switcher (`楽譜` | `PDF原譜` | `指摘一覧`)
+        // 4-segment Swiss view switcher (`楽譜` | `PDF原譜` | `推移` | `一覧`)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -187,7 +190,8 @@ fun FeedbackScreen(
                 items = listOf(
                     FeedbackTab.SCORE_CANVAS to "楽譜",
                     FeedbackTab.PDF_OVERLAY to "PDF原譜",
-                    FeedbackTab.ISSUE_LIST to "指摘一覧"
+                    FeedbackTab.ANALYTICS to "推移",
+                    FeedbackTab.ISSUE_LIST to "一覧"
                 ),
                 selected = state.activeFeedbackTab,
                 onSelect = callbacks.onSelectFeedbackTab,
@@ -195,12 +199,14 @@ fun FeedbackScreen(
             )
         }
 
-        // Compact filter strip
-        IssueFilterStrip(
-            filterState = state.filterState,
-            partNames = attributedParts,
-            onUpdateFilter = callbacks.onUpdateFilter
-        )
+        // Compact score-ordered filter strip (shown for score, PDF, and list views)
+        if (state.activeFeedbackTab != FeedbackTab.ANALYTICS) {
+            IssueFilterStrip(
+                filterState = state.filterState,
+                partNames = orderedPartNames,
+                onUpdateFilter = callbacks.onUpdateFilter
+            )
+        }
         SwissHairlineDivider()
 
         // Main diagnostic viewport
@@ -242,6 +248,45 @@ fun FeedbackScreen(
                         onSelectMeasure = callbacks.onSelectMeasure,
                         onPickPdf = callbacks.onPickPdf
                     )
+                }
+
+                FeedbackTab.ANALYTICS -> {
+                    if (report != null) {
+                        AnalyticsChartsView(
+                            report = report,
+                            scoreDocument = state.scoreDocument,
+                            selectedMeasureNumber = effectiveMeasureNumber,
+                            onJumpToMeasure = { measure ->
+                                callbacks.onSelectMeasure(measure)
+                                if (state.scoreDocument != null) {
+                                    callbacks.onSelectFeedbackTab(FeedbackTab.SCORE_CANVAS)
+                                }
+                            },
+                            onSelectPartFilter = { partName ->
+                                callbacks.onUpdateFilter(state.filterState.copy(partFilter = partName))
+                                callbacks.onSelectFeedbackTab(
+                                    if (state.scoreDocument != null) {
+                                        FeedbackTab.SCORE_CANVAS
+                                    } else {
+                                        FeedbackTab.ISSUE_LIST
+                                    }
+                                )
+                            }
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = "解析結果がありません。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SwissColors.InkSecondary
+                            )
+                        }
+                    }
                 }
 
                 FeedbackTab.ISSUE_LIST -> {
