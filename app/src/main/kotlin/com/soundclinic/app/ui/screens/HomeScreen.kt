@@ -1077,7 +1077,7 @@ private fun SettingsBandContent(
             text = presetDescJa,
             style = MaterialTheme.typography.labelSmall.tabular(),
             color = SwissColors.InkSecondary,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

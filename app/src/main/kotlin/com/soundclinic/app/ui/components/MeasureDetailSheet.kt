@@ -7,9 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -87,6 +91,7 @@ fun MeasureDetailSheet(
     var isChordGuideExpanded by remember(measureNumber, measureIssues.isEmpty()) {
         mutableStateOf(measureIssues.isEmpty())
     }
+    val pinPlaybackDock = isSplitPane || portraitMaxHeight >= 280.dp
 
     val containerModifier = if (isSplitPane) {
         modifier
@@ -105,7 +110,7 @@ fun MeasureDetailSheet(
             SwissHairlineDivider(color = SwissColors.Ink, thickness = 1.5.dp)
         }
 
-        // Pinned header row: Giant tabular measure index + issue badges + check-off toggle + dismiss button
+        // Band 1: Pinned Top Header (`m.001 | 拍 | カテゴリ | 重大度 | 確認済 | ×` + issue pager chips)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -185,37 +190,37 @@ fun MeasureDetailSheet(
             }
         }
 
-        // Scrollable detail body: wraps cleanly up to 400dp in portrait, fills full height in split-pane
+        // Multi-issue pager chips pinned inside Band 1 when the selected measure has multiple issues
+        if (measureIssues.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                measureIssues.forEachIndexed { index, issue ->
+                    val isSelected = issue.id == activeIssue?.id
+                    SwissFilterChip(
+                        label = "${index + 1}/${measureIssues.size} ${ClinicFormatters.categoryLabelJa(issue.category)} ${ClinicFormatters.issueShortMetric(issue)}",
+                        selected = isSelected,
+                        onClick = { onSelectIssue(issue) },
+                        accentWhenSelected = true
+                    )
+                }
+            }
+        }
+
+        SwissHairlineDivider()
+
+        // Band 2: Scrollable Middle Body (wraps cleanly up to portraitMaxHeight in portrait, fills remaining height in split-pane)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f, fill = isSplitPane)
                 .verticalScroll(rememberScrollState())
         ) {
-            // Multi-issue switcher strip when the selected measure has more than one issue
-            if (measureIssues.size > 1) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    measureIssues.forEachIndexed { index, issue ->
-                        val isSelected = issue.id == activeIssue?.id
-                        SwissFilterChip(
-                            label = "${index + 1}/${measureIssues.size} ${ClinicFormatters.categoryLabelJa(issue.category)} ${ClinicFormatters.issueShortMetric(issue)}",
-                            selected = isSelected,
-                            onClick = { onSelectIssue(issue) },
-                            accentWhenSelected = true
-                        )
-                    }
-                }
-            }
-
-            SwissHairlineDivider()
-
             // Clinical feedback body
             if (activeIssue != null) {
                 Column(
@@ -361,131 +366,181 @@ fun MeasureDetailSheet(
                 }
             }
 
-            SwissHairlineDivider()
+            // On ultra-compact portrait heights (< 280dp), keep playback dock inside scroll so Band 2 never collapses to 0dp
+            if (!pinPlaybackDock) {
+                SwissHairlineDivider(color = SwissColors.Hairline, thickness = 1.dp)
+                PinnedPlaybackDock(
+                    playback = playback,
+                    playbackAvailable = playbackAvailable,
+                    hasScoreReference = hasScoreReference,
+                    parts = parts,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSelectPlaybackSource = onSelectPlaybackSource,
+                    onToggleReferencePart = onToggleReferencePart,
+                    onClearReferenceParts = onClearReferenceParts,
+                    onSelectPlaybackSpeed = onSelectPlaybackSpeed
+                )
+            }
+        }
 
-            // One-Touch 3-Way Playback Bar (`録音` | `重ね聴き` | `お手本`) or Archive Notice
-            if (!playbackAvailable) {
-                Row(
+        // Band 3: Pinned Bottom Playback Dock (always visible outside verticalScroll on standard phones & split-pane)
+        if (pinPlaybackDock) {
+            SwissHairlineDivider(color = SwissColors.Hairline, thickness = 1.dp)
+            PinnedPlaybackDock(
+                playback = playback,
+                playbackAvailable = playbackAvailable,
+                hasScoreReference = hasScoreReference,
+                parts = parts,
+                onTogglePlayPause = onTogglePlayPause,
+                onSelectPlaybackSource = onSelectPlaybackSource,
+                onToggleReferencePart = onToggleReferencePart,
+                onClearReferenceParts = onClearReferenceParts,
+                onSelectPlaybackSpeed = onSelectPlaybackSpeed
+            )
+        }
+    }
+}
+
+@Composable
+private fun PinnedPlaybackDock(
+    playback: PlaybackUiState,
+    playbackAvailable: Boolean,
+    hasScoreReference: Boolean,
+    parts: List<ScorePart>,
+    onTogglePlayPause: () -> Unit,
+    onSelectPlaybackSource: (PlaybackSourceUi) -> Unit,
+    onToggleReferencePart: (String) -> Unit,
+    onClearReferenceParts: () -> Unit,
+    onSelectPlaybackSpeed: (Float) -> Unit
+) {
+    if (!playbackAvailable) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SwissColors.NeutralSurface)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "履歴アーカイブ閲覧モード",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = SwissColors.Ink,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = "音声再生なし（診断レポートのみ保存）",
+                style = MaterialTheme.typography.labelSmall,
+                color = SwissColors.InkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SwissColors.NeutralSurface)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SwissSolidButton(
+                text = if (playback.isPlaying) "停止" else "再生",
+                onClick = onTogglePlayPause,
+                backgroundColor = if (playback.isPlaying) SwissColors.SwissRed else SwissColors.Ink,
+                contentColor = SwissColors.White,
+                leadingIcon = {
+                    if (playback.isPlaying) {
+                        StopIcon(color = SwissColors.White, size = 12.dp)
+                    } else {
+                        PlayIcon(color = SwissColors.White, size = 12.dp)
+                    }
+                },
+                modifier = Modifier.widthIn(min = 80.dp)
+            )
+
+            if (hasScoreReference) {
+                SwissSegmentedSwitch(
+                    items = listOf(
+                        PlaybackSourceUi.RECORDING to "録音",
+                        PlaybackSourceUi.MIX to "重ね聴き",
+                        PlaybackSourceUi.REFERENCE to "お手本"
+                    ),
+                    selected = playback.source,
+                    onSelect = onSelectPlaybackSource,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SwissColors.NeutralSurface)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .weight(1f)
+                        .height(36.dp)
+                        .border(1.dp, SwissColors.Hairline)
+                        .background(SwissColors.White)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
-                        text = "履歴アーカイブ閲覧モード",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = SwissColors.Ink
-                    )
-                    Text(
-                        text = "音声再生なし（診断レポートのみ保存）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SwissColors.InkSecondary
+                        text = "録音再生",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SwissColors.InkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            } else {
-                Column(
+            }
+        }
+
+        // Compact slowdown trainer (`0.75x` | `0.85x` | `1.0x`) + horizontally scrollable Part Mixer
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SpeedSelectorPills(
+                selectedSpeed = playback.speed,
+                onSelectSpeed = onSelectPlaybackSpeed
+            )
+
+            val showReferenceParts = hasScoreReference &&
+                (playback.source == PlaybackSourceUi.REFERENCE || playback.source == PlaybackSourceUi.MIX) &&
+                parts.isNotEmpty()
+            if (showReferenceParts) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SwissColors.NeutralSurface)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SwissSolidButton(
-                            text = if (playback.isPlaying) "停止" else "再生",
-                            onClick = onTogglePlayPause,
-                            backgroundColor = if (playback.isPlaying) SwissColors.SwissRed else SwissColors.Ink,
-                            contentColor = SwissColors.White,
-                            leadingIcon = {
-                                if (playback.isPlaying) {
-                                    StopIcon(color = SwissColors.White, size = 12.dp)
-                                } else {
-                                    PlayIcon(color = SwissColors.White, size = 12.dp)
-                                }
-                            },
-                            modifier = Modifier.width(80.dp)
-                        )
-
-                        if (hasScoreReference) {
-                            SwissSegmentedSwitch(
-                                items = listOf(
-                                    PlaybackSourceUi.RECORDING to "録音",
-                                    PlaybackSourceUi.MIX to "重ね聴き",
-                                    PlaybackSourceUi.REFERENCE to "お手本"
-                                ),
-                                selected = playback.source,
-                                onSelect = onSelectPlaybackSource,
-                                modifier = Modifier.weight(1f)
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .border(1.dp, SwissColors.Hairline)
-                                    .background(SwissColors.White)
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Text(
-                                    text = "録音再生",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = SwissColors.InkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    // Slowdown trainer (`0.75x` | `0.85x` | `1.0x`) + multi-part reference mixer
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SpeedSelectorPills(
-                            selectedSpeed = playback.speed,
-                            onSelectSpeed = onSelectPlaybackSpeed
-                        )
-
-                        val showReferenceParts = hasScoreReference &&
-                            (playback.source == PlaybackSourceUi.REFERENCE || playback.source == PlaybackSourceUi.MIX) &&
-                            parts.isNotEmpty()
-                        if (showReferenceParts) {
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .height(22.dp)
-                                    .background(SwissColors.Hairline)
-                            )
-                            Text(
-                                text = "パート",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SwissColors.InkSecondary
-                            )
-                            SwissFilterChip(
-                                label = "全パート",
-                                selected = playback.selectedPartIds.isEmpty(),
-                                onClick = onClearReferenceParts
-                            )
-                            parts.forEach { part ->
-                                SwissFilterChip(
-                                    label = part.shortName.ifBlank { part.name },
-                                    selected = part.id in playback.selectedPartIds,
-                                    onClick = { onToggleReferencePart(part.id) }
-                                )
-                            }
-                        }
-                    }
+                        .width(1.dp)
+                        .height(22.dp)
+                        .background(SwissColors.Hairline)
+                )
+                Text(
+                    text = "パート",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SwissColors.InkSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                SwissFilterChip(
+                    label = "全パート",
+                    selected = playback.selectedPartIds.isEmpty(),
+                    onClick = onClearReferenceParts
+                )
+                parts.forEach { part ->
+                    SwissFilterChip(
+                        label = part.shortName.ifBlank { part.name },
+                        selected = part.id in playback.selectedPartIds,
+                        onClick = { onToggleReferencePart(part.id) }
+                    )
                 }
             }
         }
@@ -547,13 +602,13 @@ private fun SpeedSelectorPills(
                 Box(
                     modifier = Modifier
                         .width(1.dp)
-                        .height(36.dp)
+                        .height(32.dp)
                         .background(SwissColors.Ink)
                 )
             }
             Box(
                 modifier = Modifier
-                    .height(36.dp)
+                    .height(32.dp)
                     .background(
                         when {
                             isSelected && isSlowMode -> SwissColors.SwissRed
@@ -571,12 +626,20 @@ private fun SpeedSelectorPills(
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                     ),
                     color = if (isSelected) SwissColors.White else SwissColors.Ink,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
     }
 }
+
+private data class MetricCellSpec(
+    val label: String,
+    val value: String,
+    val isTargetCell: Boolean = false,
+    val allowValueWrap: Boolean = isTargetCell
+)
 
 @Composable
 private fun IssueMetricsRow(
@@ -589,19 +652,30 @@ private fun IssueMetricsRow(
         } else {
             issue.attributedParts.joinToString(" / ")
         }
-        add("対象" to "$partText (${ClinicFormatters.confidenceLabelJa(issue.attributionConfidence)})")
+        add(
+            MetricCellSpec(
+                label = "対象",
+                value = "$partText (${ClinicFormatters.confidenceLabelJa(issue.attributionConfidence)})",
+                isTargetCell = true,
+                allowValueWrap = true
+            )
+        )
 
         issue.deviationCents?.let { cents ->
-            add("音程差" to ClinicFormatters.formatCents(cents))
+            add(MetricCellSpec("音程差", ClinicFormatters.formatCents(cents)))
         }
         issue.deviationMs?.let { ms ->
-            add("タイミング差" to ClinicFormatters.formatMs(ms))
+            add(MetricCellSpec("タイミング差", ClinicFormatters.formatMs(ms)))
         }
         val localBpm = issue.localBpm
         val expectedBpm = issue.expectedBpm
         if (localBpm != null && expectedBpm != null) {
             add(
-                "テンポ" to "${ClinicFormatters.formatBpm(localBpm)} / 基準 ${ClinicFormatters.formatBpm(expectedBpm)}"
+                MetricCellSpec(
+                    label = "テンポ",
+                    value = "${ClinicFormatters.formatBpm(localBpm)} / 基準 ${ClinicFormatters.formatBpm(expectedBpm)}",
+                    allowValueWrap = true
+                )
             )
         }
         if (issue.expectedMidiPitches.isNotEmpty()) {
@@ -609,44 +683,109 @@ private fun IssueMetricsRow(
                 .distinct()
                 .sorted()
                 .joinToString(" ") { MusicTheoryUtil.midiToNoteName(it, preferFlats) }
-            add("基準音" to expectedNames)
+            add(MetricCellSpec("基準音", expectedNames))
         }
         issue.observedMidiPitch?.let { obs ->
-            add("実測音" to MusicTheoryUtil.midiToNoteName(obs, preferFlats))
+            add(MetricCellSpec("実測音", MusicTheoryUtil.midiToNoteName(obs, preferFlats)))
         }
     }
 
-    Row(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
             .border(1.dp, SwissColors.Hairline)
             .background(SwissColors.NeutralSurface)
     ) {
-        cells.forEachIndexed { index, (label, value) ->
-            if (index > 0) {
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(40.dp)
-                        .background(SwissColors.Hairline)
-                )
+        val stackVertically = maxWidth < 200.dp
+        val useBalancedWeights = maxWidth < 220.dp
+        val totalWeight = cells.sumOf {
+            when {
+                useBalancedWeights -> 1.0
+                it.isTargetCell -> 1.25
+                else -> 0.75
             }
-            Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SwissColors.InkMuted
-                )
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.labelLarge.tabular(),
-                    color = SwissColors.Ink
-                )
+        }.toFloat()
+        val minSingleRowWidth = 88.dp * (totalWeight / 0.75f)
+        val rows = when {
+            stackVertically -> cells.map { listOf(it) }
+            cells.size <= 2 || maxWidth >= minSingleRowWidth -> listOf(cells)
+            else -> cells.chunked(2)
+        }
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            rows.forEachIndexed { rowIndex, rowCells ->
+                if (rowIndex > 0) {
+                    SwissHairlineDivider()
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                ) {
+                    rowCells.forEachIndexed { cellIndex, cell ->
+                        if (cellIndex > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(SwissColors.Hairline)
+                            )
+                        }
+                        val cellModifier = when {
+                            rowCells.size == 1 -> Modifier.fillMaxWidth()
+                            useBalancedWeights && rowCells.size == 2 -> {
+                                if (cell.isTargetCell) {
+                                    Modifier.weight(1.0f)
+                                } else {
+                                    Modifier
+                                        .weight(1.0f)
+                                        .widthIn(min = 88.dp)
+                                }
+                            }
+                            cell.isTargetCell -> Modifier.weight(1.25f)
+                            else -> Modifier
+                                .weight(0.75f)
+                                .widthIn(min = 88.dp)
+                        }
+                        MetricCell(
+                            label = cell.label,
+                            value = cell.value,
+                            allowValueWrap = cell.allowValueWrap,
+                            modifier = cellModifier
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun MetricCell(
+    label: String,
+    value: String,
+    allowValueWrap: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = SwissColors.InkMuted,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge.tabular(),
+            color = SwissColors.Ink,
+            maxLines = if (allowValueWrap) 2 else 1,
+            softWrap = allowValueWrap,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
