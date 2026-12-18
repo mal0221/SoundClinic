@@ -476,7 +476,8 @@ class SoundClinicAnalyzer {
                 activeStartSec = activeStartSec,
                 measureDur = measureDur,
                 totalMeasures = totalMeasures,
-                rhythmDetector = rhythmDetector
+                rhythmDetector = rhythmDetector,
+                config = config
             )
         )
 
@@ -642,7 +643,8 @@ class SoundClinicAnalyzer {
         activeStartSec: Double,
         measureDur: Double,
         totalMeasures: Int,
-        rhythmDetector: RhythmDeviationDetector
+        rhythmDetector: RhythmDeviationDetector,
+        config: AnalysisConfig
     ): List<ClinicIssue> {
         if (attackTimes.isEmpty() || odf.size < 5) return emptyList()
         var maxOdf = 0f
@@ -657,11 +659,11 @@ class SoundClinicAnalyzer {
             val wStart = max(prevBound, t - RhythmDeviationDetector.SPREAD_HALF_WINDOW_SEC)
             val wEnd = min(nextBound, t + RhythmDeviationDetector.SPREAD_HALF_WINDOW_SEC)
             val spreadMs = rhythmDetector.measureOdfSpreadMs(odf, hopSec, wStart, wEnd, minPeak) ?: continue
-            if (spreadMs >= RhythmDeviationDetector.SPREAD_WARN_MS) {
+            if (spreadMs >= config.spreadWarnMs) {
                 val rel = ((t - activeStartSec) / measureDur).coerceIn(0.0, totalMeasures.toDouble() - 1e-6)
                 val mNum = (rel.toInt() + 1).coerceIn(1, totalMeasures)
                 val beatInM = ((rel - (mNum - 1)) * 4.0).coerceAtLeast(0.0)
-                val severity = if (spreadMs >= RhythmDeviationDetector.SPREAD_CRIT_MS) {
+                val severity = if (spreadMs >= config.spreadCritMs) {
                     IssueSeverity.CRITICAL
                 } else {
                     IssueSeverity.WARNING

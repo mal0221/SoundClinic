@@ -124,7 +124,8 @@ fun InteractiveScoreCanvas(
 
     // Smoothly bring newly selected measure or explicit section jump into view
     LaunchedEffect(selectedMeasureNumber, sectionJumpNonce, zoom) {
-        val explicitTarget = if (sectionJumpNonce > 0) sectionJumpMeasure else null
+        val pendingJump = sectionJumpMeasure.also { sectionJumpMeasure = null }
+        val explicitTarget = if (sectionJumpNonce > 0) pendingJump else null
         val targetMeasure = explicitTarget ?: selectedMeasureNumber ?: return@LaunchedEffect
         val targetX = ScoreCanvasGeometry.measureX(layout, targetMeasure, 0.0) ?: return@LaunchedEffect
         if (viewportWidthPx > 0) {
@@ -137,7 +138,6 @@ fun InteractiveScoreCanvas(
                 horizontalScroll.animateScrollTo(desiredScroll)
             }
         }
-        sectionJumpMeasure = null
     }
 
     // Track active playhead when playback is running

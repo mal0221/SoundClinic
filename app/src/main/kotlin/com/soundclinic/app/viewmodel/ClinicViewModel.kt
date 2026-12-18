@@ -99,6 +99,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     private val playbackSessionId = AtomicLong(0L)
     private val scoreGeneration = AtomicLong(0L)
     private val audioGeneration = AtomicLong(0L)
+    private val countInGeneration = AtomicLong(0L)
 
     @Volatile
     private var activeAudioSource: AudioSourceRef? = null
@@ -160,6 +161,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         onNavigateHome = ::navigateHome,
         onSelectFeedbackTab = ::selectFeedbackTab,
         onUpdateFilter = ::updateFilter,
+        onToggleIssueResolved = ::toggleIssueResolved,
         onSelectMeasure = ::selectMeasure,
         onSelectIssue = ::selectIssue,
         onDismissSelection = ::dismissSelection,
@@ -615,6 +617,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startCountInThenRecord() {
+        val gen = countInGeneration.incrementAndGet()
+        countInJob?.cancel()
         pitchPipe.stop()
         stopAndResetPlayback()
         _uiState.update { it.copy(errorMessageJa = null, countInBeat = 1) }
@@ -627,12 +631,16 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     bpm = targetBpm,
                     beats = COUNT_IN_BEATS
                 ) { beat ->
-                    _uiState.update { it.copy(countInBeat = beat) }
+                    if (gen == countInGeneration.get()) {
+                        _uiState.update { it.copy(countInBeat = beat) }
+                    }
                 }
             } finally {
-                _uiState.update { it.copy(countInBeat = null) }
+                if (gen == countInGeneration.get()) {
+                    _uiState.update { it.copy(countInBeat = null) }
+                }
             }
-            if (completed && isActive && !isAnalysisRunning()) {
+            if (completed && isActive && gen == countInGeneration.get() && !isAnalysisRunning()) {
                 beginRecordingImmediately()
             }
         }
@@ -669,6 +677,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun cancelCountIn() {
+        countInGeneration.incrementAndGet()
         val job = countInJob
         countInJob = null
         if (job != null) {
@@ -1028,6 +1037,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                         analysisProgress = null,
                         activeFeedbackTab = defaultTab,
                         filterState = FeedbackFilterState(),
+                        resolvedIssueIds = emptySet(),
                         selectedMeasureNumber = null,
                         selectedIssueId = null,
                         pdfCurrentPage = 0,
@@ -1190,7 +1200,9 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showError("診断レポートの出力に失敗しました: ${e.message ?: e.javaClass.simpleName}")
+                if (coroutineContext.isActive) {
+                    showError("診断レポートの出力に失敗しました: ${e.message ?: e.javaClass.simpleName}")
+                }
             }
         }
     }
@@ -1252,6 +1264,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     sessionHistory = summaries,
                     activeFeedbackTab = initialTab,
                     filterState = FeedbackFilterState(),
+                    resolvedIssueIds = emptySet(),
                     selectedMeasureNumber = null,
                     selectedIssueId = null,
                     playback = current.playback.copy(
@@ -1293,6 +1306,18 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateFilter(filterState: FeedbackFilterState) {
         _uiState.update { it.copy(filterState = filterState) }
+    }
+
+    fun toggleIssueResolved(issueId: String) {
+        if (issueId.isBlank()) return
+        _uiState.update { current ->
+            val nextResolved = if (issueId in current.resolvedIssueIds) {
+                current.resolvedIssueIds - issueId
+            } else {
+                current.resolvedIssueIds + issueId
+            }
+            current.copy(resolvedIssueIds = nextResolved)
+        }
     }
 
     fun selectMeasure(measureNumber: Int) {
@@ -1445,6 +1470,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         historyLoadJob?.cancel()
         sessionOpenJob?.cancel()
         exportJob?.cancel()
+        countInGeneration.incrementAndGet()
         countInJob?.cancel()
         countInJob = null
         recorder.release()

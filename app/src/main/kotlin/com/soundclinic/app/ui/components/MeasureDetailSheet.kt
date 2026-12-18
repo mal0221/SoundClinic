@@ -51,6 +51,8 @@ fun MeasureDetailSheet(
     playback: PlaybackUiState,
     playbackAvailable: Boolean = true,
     preferFlats: Boolean = false,
+    isActiveIssueResolved: Boolean = false,
+    onToggleIssueResolved: (String) -> Unit = {},
     onSelectIssue: (ClinicIssue) -> Unit,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -68,17 +70,20 @@ fun MeasureDetailSheet(
         // Sharp 1dp solid Ink top architectural border
         SwissHairlineDivider(color = SwissColors.Ink, thickness = 1.5.dp)
 
-        // Header row: Giant tabular measure index + issue badges + dismiss button
+        // Header row: Giant tabular measure index + issue badges + check-off toggle + dismiss button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = ClinicFormatters.formatMeasureIndex(measureNumber),
@@ -86,28 +91,61 @@ fun MeasureDetailSheet(
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Bold
                     ),
-                    color = SwissColors.Ink
+                    color = SwissColors.Ink,
+                    maxLines = 1
                 )
                 if (activeIssue != null) {
                     Text(
                         text = ClinicFormatters.formatBeat(activeIssue.beatInMeasure),
                         style = MaterialTheme.typography.labelMedium.tabular(),
-                        color = SwissColors.InkSecondary
+                        color = SwissColors.InkSecondary,
+                        maxLines = 1
                     )
                     SwissCategoryTag(category = activeIssue.category)
                     SwissSeverityBadge(severity = activeIssue.severity)
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .border(1.dp, SwissColors.Hairline)
-                    .background(SwissColors.White)
-                    .clickable(onClick = onDismiss)
-                    .padding(8.dp),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                CloseIcon(color = SwissColors.Ink, size = 12.dp)
+                if (activeIssue != null) {
+                    Row(
+                        modifier = Modifier
+                            .border(1.dp, SwissColors.Ink)
+                            .background(if (isActiveIssueResolved) SwissColors.Ink else SwissColors.White)
+                            .clickable { onToggleIssueResolved(activeIssue.id) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        CheckIcon(
+                            color = if (isActiveIssueResolved) SwissColors.White else SwissColors.Ink,
+                            size = 11.dp
+                        )
+                        Text(
+                            text = if (isActiveIssueResolved) "確認済" else "確認済にする",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (isActiveIssueResolved) SwissColors.White else SwissColors.Ink,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .border(1.dp, SwissColors.Hairline)
+                        .background(SwissColors.White)
+                        .clickable(onClick = onDismiss)
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CloseIcon(color = SwissColors.Ink, size = 12.dp)
+                }
             }
         }
 

@@ -488,5 +488,8 @@ object ClinicReportExporter {
         }
 
     private fun escapeMarkdownCell(text: String): String =
-        text.replace("|", "\\|").replace("\n", " ").replace("\r", "")
+        text.replace("\\", "\\\\")
+            .replace("|", "\\|")
+            .replace("\n", " ")
+            .replace("\r", "")
 }

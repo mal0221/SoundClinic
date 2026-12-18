@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,10 +26,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.soundclinic.app.data.TakeComparisonSummary
 import com.soundclinic.app.ui.components.AnalyticsChartsView
+import com.soundclinic.app.ui.components.CheckIcon
 import com.soundclinic.app.ui.components.ChevronLeftIcon
 import com.soundclinic.app.ui.components.InteractiveScoreCanvas
 import com.soundclinic.app.ui.components.MeasureDetailSheet
@@ -73,8 +76,11 @@ fun FeedbackScreen(
     val effectivePdfBitmap = if (state.isArchivedReport) null else state.pdfPageBitmap
     val effectivePdfTotalPages = if (state.isArchivedReport) 0 else state.pdfTotalPages
     val allIssues = report?.issues.orEmpty()
-    val filteredIssues = remember(allIssues, state.filterState) {
-        filterIssues(allIssues, state.filterState)
+    val filteredIssues = remember(allIssues, state.filterState, state.resolvedIssueIds) {
+        filterIssues(allIssues, state.filterState, state.resolvedIssueIds)
+    }
+    val resolvedCount = remember(allIssues, state.resolvedIssueIds) {
+        allIssues.count { it.id in state.resolvedIssueIds }
     }
     val orderedPartNames = remember(allIssues, effectiveScoreDoc) {
         extractOrderedPartFilterNames(
@@ -259,6 +265,8 @@ fun FeedbackScreen(
             IssueFilterStrip(
                 filterState = state.filterState,
                 partNames = orderedPartNames,
+                resolvedCount = resolvedCount,
+                totalIssueCount = allIssues.size,
                 onUpdateFilter = callbacks.onUpdateFilter
             )
         }
@@ -356,12 +364,14 @@ fun FeedbackScreen(
                     IssueListViewport(
                         issues = filteredIssues,
                         selectedIssueId = activeDetailIssue?.id,
+                        resolvedIssueIds = state.resolvedIssueIds,
                         onTapIssue = { issue ->
                             callbacks.onSelectIssue(issue)
                             if (effectiveScoreDoc != null) {
                                 callbacks.onSelectFeedbackTab(FeedbackTab.SCORE_CANVAS)
                             }
-                        }
+                        },
+                        onToggleIssueResolved = callbacks.onToggleIssueResolved
                     )
                 }
             }
@@ -379,6 +389,8 @@ fun FeedbackScreen(
                 playback = state.playback,
                 playbackAvailable = !state.isArchivedReport,
                 preferFlats = selectedMeasurePreferFlats,
+                isActiveIssueResolved = activeDetailIssue != null && activeDetailIssue.id in state.resolvedIssueIds,
+                onToggleIssueResolved = callbacks.onToggleIssueResolved,
                 onSelectIssue = callbacks.onSelectIssue,
                 onDismiss = callbacks.onDismissSelection,
                 onTogglePlayPause = callbacks.onTogglePlayPause,
@@ -535,6 +547,8 @@ private fun SummaryMetricCell(
 private fun IssueFilterStrip(
     filterState: FeedbackFilterState,
     partNames: List<String>,
+    resolvedCount: Int,
+    totalIssueCount: Int,
     onUpdateFilter: (FeedbackFilterState) -> Unit
 ) {
     Row(
@@ -576,6 +590,33 @@ private fun IssueFilterStrip(
             },
             accentWhenSelected = true
         )
+        SwissFilterChip(
+            label = "未確認のみ",
+            selected = filterState.unresolvedOnly,
+            onClick = {
+                onUpdateFilter(filterState.copy(unresolvedOnly = !filterState.unresolvedOnly))
+            }
+        )
+
+        if (resolvedCount > 0 && totalIssueCount > 0) {
+            Row(
+                modifier = Modifier
+                    .border(1.dp, SwissColors.Hairline)
+                    .background(SwissColors.NeutralSurface)
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                CheckIcon(color = SwissColors.InkSecondary, size = 10.dp)
+                Text(
+                    text = "確認済 $resolvedCount/$totalIssueCount",
+                    style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.InkSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
 
         if (partNames.isNotEmpty()) {
             Box(
@@ -604,7 +645,9 @@ private fun IssueFilterStrip(
 private fun IssueListViewport(
     issues: List<ClinicIssue>,
     selectedIssueId: String?,
-    onTapIssue: (ClinicIssue) -> Unit
+    resolvedIssueIds: Set<String>,
+    onTapIssue: (ClinicIssue) -> Unit,
+    onToggleIssueResolved: (String) -> Unit
 ) {
     if (issues.isEmpty()) {
         Box(
@@ -632,15 +675,36 @@ private fun IssueListViewport(
             key = { index, issue -> "${issue.id}#$index" }
         ) { _, issue ->
             val isSelected = issue.id == selectedIssueId
+            val isResolved = issue.id in resolvedIssueIds
+            val rowBg = when {
+                isSelected -> SwissColors.NeutralSurface
+                isResolved -> SwissColors.NeutralSurface.copy(alpha = 0.55f)
+                else -> SwissColors.White
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (isSelected) SwissColors.NeutralSurface else SwissColors.White)
+                    .background(rowBg)
                     .clickable { onTapIssue(issue) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Direct Swiss hairline check-off toggle box
+                Box(
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(22.dp)
+                        .border(1.dp, if (isResolved) SwissColors.Ink else SwissColors.Hairline)
+                        .background(if (isResolved) SwissColors.Ink else SwissColors.White)
+                        .clickable { onToggleIssueResolved(issue.id) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isResolved) {
+                        CheckIcon(color = SwissColors.White, size = 12.dp)
+                    }
+                }
+
                 // Left measure/beat tabular folio column
                 Column(
                     modifier = Modifier.width(56.dp),
@@ -649,7 +713,7 @@ private fun IssueListViewport(
                     Text(
                         text = ClinicFormatters.formatMeasureIndex(issue.measureNumber),
                         style = MaterialTheme.typography.titleSmall.tabular().copy(fontWeight = FontWeight.Bold),
-                        color = SwissColors.Ink
+                        color = if (isResolved) SwissColors.InkMuted else SwissColors.Ink
                     )
                     Text(
                         text = ClinicFormatters.formatBeat(issue.beatInMeasure),
@@ -669,11 +733,29 @@ private fun IssueListViewport(
                     ) {
                         SwissCategoryTag(category = issue.category)
                         SwissSeverityBadge(severity = issue.severity)
+                        if (isResolved) {
+                            Row(
+                                modifier = Modifier
+                                    .border(1.dp, SwissColors.Hairline)
+                                    .background(SwissColors.White)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                CheckIcon(color = SwissColors.InkSecondary, size = 9.dp)
+                                Text(
+                                    text = "確認済",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = SwissColors.InkSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                         if (issue.attributedParts.isNotEmpty()) {
                             Text(
                                 text = issue.attributedParts.joinToString("/"),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SwissColors.InkSecondary,
+                                color = if (isResolved) SwissColors.InkMuted else SwissColors.InkSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -681,8 +763,11 @@ private fun IssueListViewport(
                     }
                     Text(
                         text = issue.titleJa,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = SwissColors.Ink,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                            textDecoration = if (isResolved) TextDecoration.LineThrough else TextDecoration.None
+                        ),
+                        color = if (isResolved) SwissColors.InkMuted else SwissColors.Ink,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -692,7 +777,7 @@ private fun IssueListViewport(
                 Text(
                     text = ClinicFormatters.issueShortMetric(issue),
                     style = MaterialTheme.typography.titleSmall.tabular().copy(fontWeight = FontWeight.Bold),
-                    color = SwissColors.SwissRed
+                    color = if (isResolved) SwissColors.InkMuted else SwissColors.SwissRed
                 )
             }
             SwissHairlineDivider()

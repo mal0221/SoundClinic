@@ -12,10 +12,14 @@ import com.soundclinic.model.ScorePart
 data class FeedbackFilterState(
     val categoryFilter: IssueCategory? = null,
     val severityFilter: IssueSeverity? = null,
-    val partFilter: String? = null
+    val partFilter: String? = null,
+    val unresolvedOnly: Boolean = false
 ) {
     val isActive: Boolean
-        get() = categoryFilter != null || severityFilter != null || !partFilter.isNullOrBlank()
+        get() = categoryFilter != null ||
+            severityFilter != null ||
+            !partFilter.isNullOrBlank() ||
+            unresolvedOnly
 }
 
 /**
@@ -26,7 +30,9 @@ fun filterIssues(
     issues: List<ClinicIssue>,
     categoryFilter: IssueCategory? = null,
     severityFilter: IssueSeverity? = null,
-    partFilter: String? = null
+    partFilter: String? = null,
+    unresolvedOnly: Boolean = false,
+    resolvedIssueIds: Set<String> = emptySet()
 ): List<ClinicIssue> {
     val normalizedPart = partFilter?.trim()?.takeIf { it.isNotEmpty() }
     return issues
@@ -46,6 +52,9 @@ fun filterIssues(
                 }
             }
         }
+        .filter { issue ->
+            !unresolvedOnly || issue.id !in resolvedIssueIds
+        }
         .sortedWith(
             compareBy<ClinicIssue>(
                 { it.measureNumber },
@@ -60,12 +69,15 @@ fun filterIssues(
 /** Convenience overload accepting [FeedbackFilterState]. */
 fun filterIssues(
     issues: List<ClinicIssue>,
-    filterState: FeedbackFilterState
+    filterState: FeedbackFilterState,
+    resolvedIssueIds: Set<String> = emptySet()
 ): List<ClinicIssue> = filterIssues(
     issues = issues,
     categoryFilter = filterState.categoryFilter,
     severityFilter = filterState.severityFilter,
-    partFilter = filterState.partFilter
+    partFilter = filterState.partFilter,
+    unresolvedOnly = filterState.unresolvedOnly,
+    resolvedIssueIds = resolvedIssueIds
 )
 
 /**

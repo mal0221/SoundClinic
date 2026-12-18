@@ -664,4 +664,76 @@ class AnalyticsChartsAndScoreTest {
         assertTrue(SectionHotspotRanker.rankTopHotspots(cleanReport, sevenPartScore()).isEmpty())
         assertTrue(SectionHotspotRanker.rankTopHotspots(cleanReport, null).isEmpty())
     }
+
+    @Test
+    fun sectionHotspotRanker_handlesBoundaryMaxCountZeroTotalMeasuresAndDuplicateOutOfOrderMarks() {
+        val sampleIssues = listOf(
+            issue("m5", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.CRITICAL, 5, attributedParts = listOf("Lead")),
+            issue("m12", IssueCategory.RHYTHM, IssueType.RHYTHM_ENSEMBLE_SPREAD, IssueSeverity.WARNING, 12)
+        )
+
+        // 1. maxCount <= 0 must return empty list cleanly
+        val repNormal = report(totalMeasures = 16, issues = sampleIssues, diagnostics = emptyList())
+        assertTrue(SectionHotspotRanker.rankTopHotspots(repNormal, sevenPartScore(), maxCount = 0).isEmpty())
+        assertTrue(SectionHotspotRanker.rankTopHotspots(repNormal, sevenPartScore(), maxCount = -3).isEmpty())
+
+        // 2. totalMeasures == 0 with non-empty issues and score == null must produce valid 8-measure chunks
+        val repZeroTotal = report(totalMeasures = 0, issues = sampleIssues, diagnostics = emptyList())
+        val fallbackHotspots = SectionHotspotRanker.rankTopHotspots(repZeroTotal, score = null, maxCount = 5)
+        assertEquals(2, fallbackHotspots.size)
+        assertEquals(1, fallbackHotspots[0].rank)
+        assertEquals("m.001–m.008", fallbackHotspots[0].sectionLabel)
+        assertEquals(1, fallbackHotspots[0].startMeasure)
+        assertEquals(8, fallbackHotspots[0].endMeasure)
+        assertEquals(2, fallbackHotspots[1].rank)
+        assertEquals("m.009–m.012", fallbackHotspots[1].sectionLabel)
+        assertEquals(9, fallbackHotspots[1].startMeasure)
+        assertEquals(12, fallbackHotspots[1].endMeasure)
+
+        // 3. Out-of-order measures with duplicate rehearsal marks must sort and segment deterministically
+        val unsortedDuplicateMeasures = listOf(
+            MeasureInfo(12, 22.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = "A"),
+            MeasureInfo(10, 18.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = null),
+            MeasureInfo(1, 0.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = null),
+            MeasureInfo(5, 8.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = "A"),
+            MeasureInfo(6, 10.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = null),
+            MeasureInfo(13, 24.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = null)
+        )
+        val chaoticScore = ScoreDocument(
+            title = "Chaotic Marks",
+            format = ScoreFormat.MUSIC_XML,
+            parts = listOf(ScorePart("P1", "Lead", "Lead")),
+            measures = unsortedDuplicateMeasures,
+            notes = emptyList(),
+            totalDurationSec = 26.0
+        )
+        val chaoticIssues = listOf(
+            issue("pre", IssueCategory.HARMONY, IssueType.HARMONY_SHARP, IssueSeverity.WARNING, 1, attributedParts = listOf("Lead")),
+            issue("a1", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.CRITICAL, 5, attributedParts = listOf("Lead")),
+            issue("a2-1", IssueCategory.RHYTHM, IssueType.RHYTHM_RUSHING, IssueSeverity.CRITICAL, 12),
+            issue("a2-2", IssueCategory.RHYTHM, IssueType.RHYTHM_ENSEMBLE_SPREAD, IssueSeverity.CRITICAL, 13)
+        )
+        val chaoticRep = report(totalMeasures = 13, issues = chaoticIssues, diagnostics = emptyList())
+        val chaoticHotspots = SectionHotspotRanker.rankTopHotspots(chaoticRep, chaoticScore, maxCount = 5)
+
+        assertEquals(3, chaoticHotspots.size)
+        // Second "A" (m.12..m.13, 2 CRITICAL over 2 measures) ranks #1
+        assertEquals("A", chaoticHotspots[0].sectionLabel)
+        assertEquals(12, chaoticHotspots[0].startMeasure)
+        assertEquals(13, chaoticHotspots[0].endMeasure)
+        assertEquals(2, chaoticHotspots[0].criticalCount)
+        // First "A" (m.5..m.10, 1 CRITICAL) ranks #2
+        assertEquals("A", chaoticHotspots[1].sectionLabel)
+        assertEquals(5, chaoticHotspots[1].startMeasure)
+        assertEquals(10, chaoticHotspots[1].endMeasure)
+        assertEquals(1, chaoticHotspots[1].criticalCount)
+        // Pre-mark "Intro" (m.1..m.1, 1 WARNING) ranks #3
+        assertEquals("Intro", chaoticHotspots[2].sectionLabel)
+        assertEquals(1, chaoticHotspots[2].startMeasure)
+        assertEquals(1, chaoticHotspots[2].endMeasure)
+        for (h in chaoticHotspots) {
+            assertTrue("startMeasure <= endMeasure required", h.startMeasure <= h.endMeasure)
+            assertTrue("priorityScore must be finite and positive", h.priorityScore.isFinite() && h.priorityScore > 0.0)
+        }
+    }
 }

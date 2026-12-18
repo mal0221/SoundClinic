@@ -123,6 +123,20 @@ class LivePitchDetectorTest {
         assertNull(detector.detect(infBuf, sampleRate))
     }
 
+    @Test
+    fun detect_overflowingOffsetAndLength_returnsNullSafely() {
+        val detector = LivePitchDetector(windowSize)
+        val floatBuf = synthesizeVocalTone(freqHz = 440.0, sampleRate = sampleRate, length = windowSize)
+        val shortBuf = ShortArray(windowSize) { i ->
+            (floatBuf[i] * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+        }
+
+        assertNull(detector.detect(floatBuf, sampleRate, offset = Int.MAX_VALUE, length = LivePitchDetector.MIN_WINDOW_SIZE))
+        assertNull(detector.detect(floatBuf, sampleRate, offset = 1024, length = Int.MAX_VALUE))
+        assertNull(detector.detect(shortBuf, sampleRate, offset = Int.MAX_VALUE, length = LivePitchDetector.MIN_WINDOW_SIZE))
+        assertNull(detector.detect(shortBuf, sampleRate, offset = 1024, length = Int.MAX_VALUE))
+    }
+
     private fun synthesizeVocalTone(
         freqHz: Double,
         sampleRate: Int,

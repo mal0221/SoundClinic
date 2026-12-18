@@ -175,6 +175,81 @@ class FeedbackFilterAndGeometryTest {
     }
 
     @Test
+    fun filterIssues_unresolvedOnlyAndResolvedIssueToggleBehavior() {
+        val issues = listOf(
+            sampleIssue(
+                id = "i-1",
+                category = IssueCategory.HARMONY,
+                severity = IssueSeverity.CRITICAL,
+                measureNumber = 1,
+                attributedParts = listOf("Lead")
+            ),
+            sampleIssue(
+                id = "i-2",
+                category = IssueCategory.RHYTHM,
+                severity = IssueSeverity.WARNING,
+                measureNumber = 2,
+                attributedParts = listOf("Bass"),
+                deviationCents = null,
+                deviationMs = 60.0
+            ),
+            sampleIssue(
+                id = "i-3",
+                category = IssueCategory.HARMONY,
+                severity = IssueSeverity.WARNING,
+                measureNumber = 3,
+                attributedParts = listOf("Tenor")
+            )
+        )
+
+        // Default FeedbackFilterState is inactive and backward-compatible default resolvedIssueIds = emptySet()
+        val defaultFilter = FeedbackFilterState()
+        assertFalse(defaultFilter.isActive)
+        assertEquals(listOf("i-1", "i-2", "i-3"), filterIssues(issues, defaultFilter).map { it.id })
+
+        // Enabling unresolvedOnly activates filterState
+        val unresolvedFilter = FeedbackFilterState(unresolvedOnly = true)
+        assertTrue(unresolvedFilter.isActive)
+        // With no resolved IDs, all issues remain visible
+        assertEquals(listOf("i-1", "i-2", "i-3"), filterIssues(issues, unresolvedFilter).map { it.id })
+
+        // Toggle i-1 and i-3 as resolved
+        var resolved = emptySet<String>()
+        resolved = if ("i-1" in resolved) resolved - "i-1" else resolved + "i-1"
+        resolved = if ("i-3" in resolved) resolved - "i-3" else resolved + "i-3"
+
+        // With unresolvedOnly = false, resolved issues still appear
+        assertEquals(
+            listOf("i-1", "i-2", "i-3"),
+            filterIssues(issues, defaultFilter, resolvedIssueIds = resolved).map { it.id }
+        )
+
+        // With unresolvedOnly = true, resolved issues are filtered out
+        assertEquals(
+            listOf("i-2"),
+            filterIssues(issues, unresolvedFilter, resolvedIssueIds = resolved).map { it.id }
+        )
+
+        // Combining unresolvedOnly with category filter yields empty when matching harmony issues are resolved
+        val unresolvedHarmony = FeedbackFilterState(
+            categoryFilter = IssueCategory.HARMONY,
+            unresolvedOnly = true
+        )
+        assertTrue(filterIssues(issues, unresolvedHarmony, resolvedIssueIds = resolved).isEmpty())
+
+        // Toggling i-1 back to unresolved makes it reappear cleanly
+        resolved = if ("i-1" in resolved) resolved - "i-1" else resolved + "i-1"
+        assertEquals(
+            listOf("i-1"),
+            filterIssues(issues, unresolvedHarmony, resolvedIssueIds = resolved).map { it.id }
+        )
+        assertEquals(
+            listOf("i-1", "i-2"),
+            filterIssues(issues, unresolvedFilter, resolvedIssueIds = resolved).map { it.id }
+        )
+    }
+
+    @Test
     fun scoreCanvasGeometry_handlesVariableTimeSignaturesAndHitTesting() {
         val score = sampleScoreWithVariableMeter()
         val layout = ScoreCanvasGeometry.computeLayout(
