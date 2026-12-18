@@ -215,6 +215,8 @@ class SessionHistoryRepository(
     }
 
     private fun readBoundedUtf8(file: File, maxBytes: Long): String? {
+        val isSymlink = runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(true)
+        if (isSymlink) return null
         if (!file.exists() || !file.isFile) return null
         val declaredLength = file.length()
         if (declaredLength > maxBytes) return null

@@ -33,9 +33,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.soundclinic.app.data.SessionSummary
-import com.soundclinic.app.ui.components.CloseIcon
 import com.soundclinic.app.ui.components.RecordDotIcon
 import com.soundclinic.app.ui.components.StopIcon
+import com.soundclinic.app.ui.components.SwissErrorBanner
 import com.soundclinic.app.ui.components.SwissHairlineDivider
 import com.soundclinic.app.ui.components.SwissOutlineButton
 import com.soundclinic.app.ui.components.SwissSolidButton
@@ -107,30 +107,10 @@ fun HomeScreen(
 
         // Optional error banner
         state.errorMessageJa?.let { errorMsg ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SwissColors.SwissRedTint)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = errorMsg,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = SwissColors.SwissRed,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clickable(onClick = callbacks.onDismissError)
-                        .padding(4.dp)
-                ) {
-                    CloseIcon(color = SwissColors.SwissRed, size = 12.dp)
-                }
-            }
-            SwissHairlineDivider(color = SwissColors.SwissRed)
+            SwissErrorBanner(
+                message = errorMsg,
+                onDismiss = callbacks.onDismissError
+            )
         }
 
         // Scrollable 3-band Swiss grid body

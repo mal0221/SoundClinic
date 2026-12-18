@@ -208,73 +208,67 @@ class AbAudioPlayer(
         loop: Boolean
     ) {
         val chunkFrames = (outputRate * CHUNK_DURATION_MS / 1000).coerceAtLeast(128)
-        val minBufferBytes = AudioTrack.getMinBufferSize(
-            outputRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT
-        )
-        if (minBufferBytes <= 0) {
-            synchronized(controlLock) {
-                if (sessionCounter.get() == sessionId && !isReleased.get()) {
-                    _state.update { it.copy(isPlaying = false) }
-                }
-            }
-            return
-        }
-
-        val bufferBytes = maxOf(minBufferBytes * 2, chunkFrames * 4 * 4)
-        val audioTrack = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(outputRate)
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(bufferBytes)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-
-        if (audioTrack.state != AudioTrack.STATE_INITIALIZED) {
-            runCatching { audioTrack.release() }
-            synchronized(controlLock) {
-                if (sessionCounter.get() == sessionId && !isReleased.get()) {
-                    _state.update { it.copy(isPlaying = false) }
-                }
-            }
-            return
-        }
-
-        val registered = synchronized(trackLock) {
-            if (sessionCounter.get() != sessionId || isReleased.get()) {
-                runCatching { audioTrack.release() }
-                false
-            } else {
-                activeTrack = audioTrack
-                true
-            }
-        }
-        if (!registered) return
-
-        val segmentDurationSec = (endSec - startSec).coerceAtLeast(1e-6)
-        val mixBuffer = FloatArray(chunkFrames)
-        val crossfadeStep = 1f / (outputRate * CROSSFADE_DURATION_SEC).coerceAtLeast(1f)
-        val speedRampStep = 1f / (outputRate * CROSSFADE_DURATION_SEC).coerceAtLeast(1f)
-        val edgeFadeSec = minOf(EDGE_FADE_DURATION_SEC.toDouble(), segmentDurationSec * 0.25)
-        var currentMix = if (initialMode == PlaybackSource.REFERENCE) 1f else 0f
-        var currentSpeed = initialSpeed
-        var relSec = 0.0
+        var audioTrack: AudioTrack? = null
         var writtenFrames = 0L
         var completedNaturally = false
+        var hadError = false
 
         try {
-            audioTrack.play()
+            val minBufferBytes = AudioTrack.getMinBufferSize(
+                outputRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_FLOAT
+            )
+            if (minBufferBytes <= 0) {
+                return
+            }
+
+            val bufferBytes = maxOf(minBufferBytes * 2, chunkFrames * 4 * 4)
+            val builtTrack = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(outputRate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+
+            if (builtTrack.state != AudioTrack.STATE_INITIALIZED) {
+                runCatching { builtTrack.release() }
+                return
+            }
+
+            val registered = synchronized(trackLock) {
+                if (sessionCounter.get() != sessionId || isReleased.get()) {
+                    runCatching { builtTrack.release() }
+                    false
+                } else {
+                    activeTrack = builtTrack
+                    audioTrack = builtTrack
+                    true
+                }
+            }
+            if (!registered) return
+
+            val segmentDurationSec = (endSec - startSec).coerceAtLeast(1e-6)
+            val mixBuffer = FloatArray(chunkFrames)
+            val crossfadeStep = 1f / (outputRate * CROSSFADE_DURATION_SEC).coerceAtLeast(1f)
+            val speedRampStep = 1f / (outputRate * CROSSFADE_DURATION_SEC).coerceAtLeast(1f)
+            val edgeFadeSec = minOf(EDGE_FADE_DURATION_SEC.toDouble(), segmentDurationSec * 0.25)
+            var currentMix = if (initialMode == PlaybackSource.REFERENCE) 1f else 0f
+            var currentSpeed = initialSpeed
+            var relSec = 0.0
+
+            builtTrack.play()
 
             while (isActive && !isReleased.get() && sessionCounter.get() == sessionId) {
                 val desiredMix = if (targetMode.get() == PlaybackSource.REFERENCE) 1f else 0f
@@ -329,8 +323,8 @@ class AbAudioPlayer(
                     break
                 }
 
-                val written = audioTrack.write(mixBuffer, 0, framesRendered, AudioTrack.WRITE_BLOCKING)
-                if (written < 0) break
+                val written = builtTrack.write(mixBuffer, 0, framesRendered, AudioTrack.WRITE_BLOCKING)
+                if (written <= 0) break
                 writtenFrames += written.toLong()
 
                 val currentPosSec = (startSec + relSec).coerceIn(startSec, endSec)
@@ -358,7 +352,7 @@ class AbAudioPlayer(
                 // Signal end-of-stream without flushing, then wait cleanly for buffered tail audio to drain.
                 synchronized(trackLock) {
                     if (sessionCounter.get() == sessionId && !isReleased.get()) {
-                        stopTrackWithoutFlushLocked(audioTrack)
+                        stopTrackWithoutFlushLocked(builtTrack)
                     }
                 }
                 val bufferFrames = (bufferBytes.toLong() / FLOAT_SAMPLE_BYTES).coerceAtLeast(0L)
@@ -378,7 +372,7 @@ class AbAudioPlayer(
                         } else {
                             // Android transitions mPlayState to PLAYSTATE_STOPPED immediately on stop()
                             // while buffered tail audio is still draining, so poll playbackHeadPosition only.
-                            val headPos = runCatching { audioTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }
+                            val headPos = runCatching { builtTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }
                                 .getOrDefault(writtenFrames)
                             headPos >= writtenFrames
                         }
@@ -389,17 +383,22 @@ class AbAudioPlayer(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (_: Exception) {
+            hadError = true
         } finally {
-            synchronized(trackLock) {
-                if (activeTrack === audioTrack) {
-                    activeTrack = null
+            val track = audioTrack
+            if (track != null) {
+                synchronized(trackLock) {
+                    if (activeTrack === track) {
+                        activeTrack = null
+                    }
+                    if (!hadError && completedNaturally && !loop && sessionCounter.get() == sessionId && !isReleased.get()) {
+                        stopTrackWithoutFlushLocked(track)
+                    } else {
+                        pauseAndFlushTrackLocked(track)
+                    }
+                    runCatching { track.release() }
                 }
-                if (completedNaturally && !loop && sessionCounter.get() == sessionId && !isReleased.get()) {
-                    stopTrackWithoutFlushLocked(audioTrack)
-                } else {
-                    pauseAndFlushTrackLocked(audioTrack)
-                }
-                runCatching { audioTrack.release() }
             }
             synchronized(controlLock) {
                 if (sessionCounter.get() == sessionId && !isReleased.get()) {

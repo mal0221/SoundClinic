@@ -140,12 +140,77 @@ class AnalyticsChartsAndScoreTest {
         )
 
         val score = RehearsalScoreCalculator.compute(cleanReport)
+        assertTrue("Expected clean score >= 92, was ${score.overallScore}", score.overallScore >= 92)
         assertEquals(100, score.overallScore)
         assertEquals(100, score.pitchScore)
         assertEquals(100, score.rhythmScore)
         assertEquals(100, score.ensembleScore)
         assertEquals("S", score.gradeLabel)
         assertTrue(score.summaryJa.isNotBlank())
+    }
+
+    @Test
+    fun rehearsalScoreCalculator_moderate201MeasurePracticeTakeScoresEncouragingly() {
+        // Simulate real 201-measure take: +3c overall drift, 184/185 BPM (plus 2 isolated DTW outliers),
+        // and ~1.0 issue/measure (120 harmony + 81 rhythm, realistic mix of WARNING & CRITICAL)
+        val diagnostics = (1..201).map { m ->
+            val bpm = when (m) {
+                51, 137 -> 275.0 // isolated outlier bars must not tank rhythmScore
+                else -> 184.0 + ((m % 5) - 2) * 0.8
+            }
+            val drift = 3.0 + ((m % 7) - 3) * 1.2
+            MeasureDiagnostic(measureNumber = m, pitchDriftCents = drift, localBpm = bpm)
+        }
+        val issues = buildList {
+            for (m in 1..201) {
+                if (m % 2 == 1) {
+                    add(
+                        issue(
+                            id = "h-$m",
+                            category = IssueCategory.HARMONY,
+                            type = if (m % 6 == 1) IssueType.HARMONY_CHORD_DRIFT else IssueType.HARMONY_FLAT,
+                            severity = if (m % 5 == 0) IssueSeverity.CRITICAL else IssueSeverity.WARNING,
+                            measureNumber = m,
+                            attributedParts = if (m % 6 == 1) emptyList() else listOf("Lead"),
+                            deviationCents = -22.0
+                        )
+                    )
+                }
+                if (m % 5 == 0 || m % 7 == 0) {
+                    add(
+                        issue(
+                            id = "r-$m",
+                            category = IssueCategory.RHYTHM,
+                            type = if (m % 7 == 0) IssueType.RHYTHM_ENSEMBLE_SPREAD else IssueType.RHYTHM_LATE_ONSET,
+                            severity = if (m % 14 == 0) IssueSeverity.CRITICAL else IssueSeverity.WARNING,
+                            measureNumber = m,
+                            attributedParts = if (m % 7 == 0) emptyList() else listOf("Bass"),
+                            deviationMs = 58.0
+                        )
+                    )
+                }
+            }
+        }
+        val practiceReport = report(
+            totalMeasures = 201,
+            issues = issues,
+            diagnostics = diagnostics,
+            overallPitchDriftCents = 3.0,
+            averageBpm = 184.0,
+            expectedBpm = 185.0,
+            alignmentConfidence = 0.86f
+        )
+
+        val score = RehearsalScoreCalculator.compute(practiceReport)
+        assertTrue(
+            "Expected moderate 201-measure practice score in 50..85, was ${score.overallScore} " +
+                "(pitch=${score.pitchScore}, rhythm=${score.rhythmScore}, ensemble=${score.ensembleScore})",
+            score.overallScore in 50..85
+        )
+        assertTrue(
+            "Expected grade A, B, or C for moderate practice take, was ${score.gradeLabel}",
+            score.gradeLabel in setOf("A", "B", "C")
+        )
     }
 
     @Test
@@ -193,6 +258,7 @@ class AnalyticsChartsAndScoreTest {
         )
 
         val score = RehearsalScoreCalculator.compute(badReport)
+        assertTrue("Expected low overall score (< 45), was ${score.overallScore}", score.overallScore < 45)
         assertTrue("Expected low overall score (< 35), was ${score.overallScore}", score.overallScore < 35)
         assertTrue("Expected low pitch score (< 35), was ${score.pitchScore}", score.pitchScore < 35)
         assertTrue("Expected low rhythm score (< 35), was ${score.rhythmScore}", score.rhythmScore < 35)
@@ -277,6 +343,35 @@ class AnalyticsChartsAndScoreTest {
 
         val (tMin, tMax) = AnalyticsChartGeometry.tempoYRange(listOf(180.0, 196.0, Double.NaN), 185.0)
         assertTrue(tMin < 177.0 && tMax > 196.0)
+
+        // Extreme BPM outliers must remain cleanly clamped to [refBpm * 0.84, refBpm * 1.16]
+        val refBpm = 185.0
+        val (clampedMin, clampedMax) = AnalyticsChartGeometry.tempoYRange(
+            localBpms = listOf(85.0, 185.0, 310.0),
+            referenceBpm = refBpm
+        )
+        assertTrue("clampedMin ($clampedMin) must be >= ${refBpm * 0.84}", clampedMin >= refBpm * 0.84 - 1e-6)
+        assertTrue("clampedMax ($clampedMax) must be <= ${refBpm * 1.16}", clampedMax <= refBpm * 1.16 + 1e-6)
+    }
+
+    @Test
+    fun analyticsChartGeometry_smoothBpmSeriesSuppressesSingleMeasureOutliers() {
+        val raw = listOf(
+            1 to 185.0,
+            2 to 186.0,
+            3 to 290.0, // single-measure outlier spike
+            4 to 184.0,
+            5 to Double.NaN, // non-finite dropped
+            6 to 185.0
+        )
+        val smoothed = AnalyticsChartGeometry.smoothBpmSeries(raw)
+        assertEquals(listOf(1, 2, 3, 4, 6), smoothed.map { it.first })
+        assertEquals(185.0, smoothed[0].second, 1e-6)
+        assertEquals(186.0, smoothed[1].second, 1e-6)
+        // Measure 3 spike replaced by 3-measure median(186.0, 290.0, 184.0) = 186.0
+        assertEquals(186.0, smoothed[2].second, 1e-6)
+        assertEquals(185.0, smoothed[3].second, 1e-6)
+        assertEquals(185.0, smoothed[4].second, 1e-6)
     }
 
     // --- 3. ScoreCanvasGeometry part-targeted lookup & top-rail tag consolidation ---

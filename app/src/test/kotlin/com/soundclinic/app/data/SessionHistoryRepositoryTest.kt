@@ -613,4 +613,36 @@ class SessionHistoryRepositoryTest {
         assertFalse(File(dir, "s3.json").exists())
         assertEquals(afterDelete, repo.listSummaries())
     }
+
+    @Test
+    fun constructorRejectsNonPositiveBoundsAndMaxSessions() {
+        val dir = tempFolder.newFolder("sessions_invalid_bounds")
+        for (badSize in listOf(0L, -1L, -1024L)) {
+            var reportRejected = false
+            try {
+                SessionHistoryRepository(sessionsDir = dir, maxReportFileBytes = badSize)
+            } catch (_: IllegalArgumentException) {
+                reportRejected = true
+            }
+            assertTrue("Expected maxReportFileBytes=$badSize to be rejected", reportRejected)
+
+            var indexRejected = false
+            try {
+                SessionHistoryRepository(sessionsDir = dir, maxIndexFileBytes = badSize)
+            } catch (_: IllegalArgumentException) {
+                indexRejected = true
+            }
+            assertTrue("Expected maxIndexFileBytes=$badSize to be rejected", indexRejected)
+        }
+
+        for (badCount in listOf(0, -1)) {
+            var sessionsRejected = false
+            try {
+                SessionHistoryRepository(sessionsDir = dir, maxSessions = badCount)
+            } catch (_: IllegalArgumentException) {
+                sessionsRejected = true
+            }
+            assertTrue("Expected maxSessions=$badCount to be rejected", sessionsRejected)
+        }
+    }
 }

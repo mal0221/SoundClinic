@@ -377,7 +377,9 @@ class RhythmDeviationDetector {
     }
 
     /**
-     * Measures `2 * sigma_ms` width of the ODF cluster above 25% peak height within `[wStartSec, wEndSec]`.
+     * Measures `2 * sigma_ms` rising-edge width of the ODF cluster above 35% peak height within
+     * `±100 ms` of the local peak, weighting post-peak decay (`f > peakFrame`) by `0.55` so room
+     * reverb tails do not masquerade as staggered ensemble entrances.
      */
     internal fun measureOdfSpreadMs(
         odf: FloatArray,
@@ -387,22 +389,32 @@ class RhythmDeviationDetector {
         minPeak: Float
     ): Double? {
         if (!hopSec.isFinite() || hopSec <= 0.0) return 0.0
-        if (odf.isEmpty() || wEndSec <= wStartSec) return null
+        if (odf.isEmpty() || !wStartSec.isFinite() || !wEndSec.isFinite() || wEndSec <= wStartSec) return null
         val fLo = (wStartSec / hopSec).toInt().coerceIn(0, odf.size - 1)
         val fHi = (wEndSec / hopSec).toInt().coerceIn(fLo, odf.size - 1)
         if (fHi - fLo < 2) return null
 
         var peakVal = 0f
+        var peakFrame = fLo
         for (f in fLo..fHi) {
-            if (odf[f] > peakVal) peakVal = odf[f]
+            val v = odf[f]
+            if (v.isFinite() && v > peakVal) {
+                peakVal = v
+                peakFrame = f
+            }
         }
         if (peakVal < minPeak) return null
 
-        val thresh = 0.25f * peakVal
+        val halfWindowFrames = (SPREAD_HALF_WINDOW_SEC / hopSec).roundToInt().coerceAtLeast(1)
+        val localLo = max(fLo, peakFrame - halfWindowFrames)
+        val localHi = min(fHi, peakFrame + halfWindowFrames)
+
+        val thresh = SPREAD_PEAK_THRESHOLD_RATIO * peakVal
         var firstAbove = -1
         var lastAbove = -1
-        for (f in fLo..fHi) {
-            if (odf[f] >= thresh) {
+        for (f in localLo..localHi) {
+            val v = odf[f]
+            if (v.isFinite() && v >= thresh) {
                 if (firstAbove < 0) firstAbove = f
                 lastAbove = f
             }
@@ -413,8 +425,10 @@ class RhythmDeviationDetector {
         var sumT = 0.0
         var sumT2 = 0.0
         for (f in firstAbove..lastAbove) {
-            val w = odf[f].toDouble()
-            if (w <= 0.0) continue
+            val rawW = odf[f].toDouble()
+            if (!rawW.isFinite() || rawW <= 0.0) continue
+            val w = if (f > peakFrame) rawW * POST_PEAK_DECAY_WEIGHT else rawW
+            if (!w.isFinite() || w <= 0.0) continue
             val t = f.toDouble()
             sumW += w
             sumT += w * t
@@ -513,7 +527,9 @@ class RhythmDeviationDetector {
     }
 
     companion object {
-        private const val SPREAD_HALF_WINDOW_SEC = 0.120
+        const val SPREAD_HALF_WINDOW_SEC = 0.100
+        private const val SPREAD_PEAK_THRESHOLD_RATIO = 0.35f
+        private const val POST_PEAK_DECAY_WEIGHT = 0.55
         private const val MIN_MEASURE_SIMILARITY = 0.50f
         private const val MIN_ONSET_ABS_PEAK = 0.45f
         private const val MIN_ONSET_ODF_RATIO = 0.12f

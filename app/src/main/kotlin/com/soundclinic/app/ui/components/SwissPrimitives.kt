@@ -5,8 +5,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +39,95 @@ import com.soundclinic.app.ui.theme.SwissColors
 import com.soundclinic.app.ui.theme.tabular
 import com.soundclinic.model.IssueCategory
 import com.soundclinic.model.IssueSeverity
+
+/** Crisp Swiss Red-tinted error banner with an explicit dismiss control. */
+@Composable
+fun SwissErrorBanner(
+    message: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SwissColors.SwissRedTint)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = SwissColors.SwissRed,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clickable(onClick = onDismiss)
+                    .padding(4.dp)
+            ) {
+                CloseIcon(color = SwissColors.SwissRed, size = 12.dp)
+            }
+        }
+        SwissHairlineDivider(color = SwissColors.SwissRed)
+    }
+}
+
+/**
+ * Compact 1-row horizontally scrollable Swiss hairline strip (`セクション移動: [Intro] [1A] ...`)
+ * providing 1-tap rehearsal mark navigation across both Score Canvas and PDF Overlay.
+ */
+@Composable
+fun RehearsalSectionJumpBar(
+    sections: List<RehearsalSectionTarget>,
+    activeSectionMeasure: Int?,
+    onSelectSection: (RehearsalSectionTarget) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (sections.isEmpty()) return
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SwissColors.White)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = "セクション移動:",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = SwissColors.InkSecondary,
+                maxLines = 1,
+                modifier = Modifier.padding(end = 2.dp)
+            )
+            sections.forEach { section ->
+                val isSelected = section.measureNumber == activeSectionMeasure
+                Box(
+                    modifier = Modifier
+                        .background(if (isSelected) SwissColors.Ink else SwissColors.White)
+                        .border(1.dp, if (isSelected) SwissColors.Ink else SwissColors.Hairline)
+                        .clickable { onSelectSection(section) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = section.markText,
+                        style = MaterialTheme.typography.labelSmall.tabular().copy(
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (isSelected) SwissColors.White else SwissColors.Ink,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        SwissHairlineDivider()
+    }
+}
 
 /** Crisp 1px/1dp Swiss architectural horizontal hairline rule. */
 @Composable
