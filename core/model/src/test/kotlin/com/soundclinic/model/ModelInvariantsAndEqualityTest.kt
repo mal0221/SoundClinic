@@ -1,0 +1,344 @@
+package com.soundclinic.model
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ModelInvariantsAndEqualityTest {
+
+    @Test
+    fun `TimeSignature computes beatsPerMeasure for standard meters`() {
+        assertEquals(4.0, TimeSignature(4, 4).beatsPerMeasure, 1e-9)
+        assertEquals(2.0, TimeSignature(2, 4).beatsPerMeasure, 1e-9)
+        assertEquals(3.0, TimeSignature(6, 8).beatsPerMeasure, 1e-9)
+        assertEquals(3.0, TimeSignature(3, 4).beatsPerMeasure, 1e-9)
+        assertEquals(6.0, TimeSignature(12, 8).beatsPerMeasure, 1e-9)
+        assertEquals(4.0, TimeSignature(2, 2).beatsPerMeasure, 1e-9)
+    }
+
+    @Test
+    fun `TimeSignature rejects non-positive numerator or non-power-of-two denominator`() {
+        assertThrows(IllegalArgumentException::class.java) { TimeSignature(0, 4) }
+        assertThrows(IllegalArgumentException::class.java) { TimeSignature(-3, 4) }
+        assertThrows(IllegalArgumentException::class.java) { TimeSignature(4, 0) }
+        assertThrows(IllegalArgumentException::class.java) { TimeSignature(4, -4) }
+        assertThrows(IllegalArgumentException::class.java) { TimeSignature(4, 3) }
+        assertThrows(IllegalArgumentException::class.java) { TimeSignature(6, 6) }
+    }
+
+    @Test
+    fun `ScorePart validates id, name, midiChannel, and midiProgram`() {
+        val valid = ScorePart(id = "P1", name = "Soprano", shortName = "S.", midiChannel = 15, midiProgram = 127)
+        assertEquals("G", valid.clef)
+        assertEquals(0, valid.octaveShift)
+        assertEquals(false, valid.isPercussion)
+
+        assertThrows(IllegalArgumentException::class.java) { ScorePart(id = "  ", name = "Soprano", shortName = "S.") }
+        assertThrows(IllegalArgumentException::class.java) { ScorePart(id = "P1", name = "", shortName = "S.") }
+        assertThrows(IllegalArgumentException::class.java) { ScorePart(id = "P1", name = "Soprano", shortName = "S.", midiChannel = -1) }
+        assertThrows(IllegalArgumentException::class.java) { ScorePart(id = "P1", name = "Soprano", shortName = "S.", midiChannel = 16) }
+        assertThrows(IllegalArgumentException::class.java) { ScorePart(id = "P1", name = "Soprano", shortName = "S.", midiProgram = -1) }
+        assertThrows(IllegalArgumentException::class.java) { ScorePart(id = "P1", name = "Soprano", shortName = "S.", midiProgram = 128) }
+    }
+
+    @Test
+    fun `NoteEvent validates boundaries`() {
+        val low = NoteEvent(partId = "P1", measureNumber = 1, beatInMeasure = 0.0, startSec = 0.0, durationSec = 0.0, midiPitch = 0)
+        val high = NoteEvent(partId = "P1", measureNumber = 99, beatInMeasure = 3.5, startSec = 120.0, durationSec = 0.5, midiPitch = 127)
+        assertEquals(0, low.midiPitch)
+        assertEquals(127, high.midiPitch)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            NoteEvent(partId = "", measureNumber = 1, beatInMeasure = 0.0, startSec = 0.0, durationSec = 0.5, midiPitch = 60)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NoteEvent(partId = "P1", measureNumber = 0, beatInMeasure = 0.0, startSec = 0.0, durationSec = 0.5, midiPitch = 60)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NoteEvent(partId = "P1", measureNumber = 1, beatInMeasure = -0.1, startSec = 0.0, durationSec = 0.5, midiPitch = 60)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NoteEvent(partId = "P1", measureNumber = 1, beatInMeasure = 0.0, startSec = -0.01, durationSec = 0.5, midiPitch = 60)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NoteEvent(partId = "P1", measureNumber = 1, beatInMeasure = 0.0, startSec = 0.0, durationSec = -0.1, midiPitch = 60)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NoteEvent(partId = "P1", measureNumber = 1, beatInMeasure = 0.0, startSec = 0.0, durationSec = 0.5, midiPitch = -1)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NoteEvent(partId = "P1", measureNumber = 1, beatInMeasure = 0.0, startSec = 0.0, durationSec = 0.5, midiPitch = 128)
+        }
+    }
+
+    @Test
+    fun `MeasureInfo validates boundaries`() {
+        val ts = TimeSignature(4, 4)
+        val valid = MeasureInfo(
+            number = 1,
+            startSec = 0.0,
+            durationSec = 2.0,
+            timeSignature = ts,
+            tempoBpm = 120.0,
+            keyFifths = -7,
+            pageIndex = 0,
+            systemIndex = 0,
+            widthTenths = 250.0
+        )
+        assertEquals(1, valid.number)
+        assertEquals(-7, valid.keyFifths)
+
+        assertThrows(IllegalArgumentException::class.java) { MeasureInfo(0, 0.0, 2.0, ts, 120.0) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureInfo(1, -0.5, 2.0, ts, 120.0) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureInfo(1, 0.0, 0.0, ts, 120.0) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureInfo(1, 0.0, 2.0, ts, 0.0) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureInfo(1, 0.0, 2.0, ts, 120.0, keyFifths = -8) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureInfo(1, 0.0, 2.0, ts, 120.0, keyFifths = 8) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureInfo(1, 0.0, 2.0, ts, 120.0, pageIndex = -1) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureInfo(1, 0.0, 2.0, ts, 120.0, systemIndex = -1) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureInfo(1, 0.0, 2.0, ts, 120.0, widthTenths = 0.0) }
+    }
+
+    @Test
+    fun `MeasureLayoutBox validates normalized coordinates and ordering`() {
+        val valid = MeasureLayoutBox(1, 0, 0, 0.0f, 0.0f, 1.0f, 1.0f)
+        assertEquals(1, valid.measureNumber)
+
+        assertThrows(IllegalArgumentException::class.java) { MeasureLayoutBox(0, 0, 0, 0.1f, 0.1f, 0.5f, 0.5f) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureLayoutBox(1, -1, 0, 0.1f, 0.1f, 0.5f, 0.5f) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureLayoutBox(1, 0, -1, 0.1f, 0.1f, 0.5f, 0.5f) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureLayoutBox(1, 0, 0, -0.1f, 0.1f, 0.5f, 0.5f) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureLayoutBox(1, 0, 0, 0.1f, 0.1f, 1.1f, 0.5f) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureLayoutBox(1, 0, 0, 0.5f, 0.1f, 0.5f, 0.5f) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureLayoutBox(1, 0, 0, 0.6f, 0.1f, 0.5f, 0.5f) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureLayoutBox(1, 0, 0, 0.1f, 0.5f, 0.5f, 0.5f) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureLayoutBox(1, 0, 0, 0.1f, 0.6f, 0.5f, 0.5f) }
+    }
+
+    @Test
+    fun `ScoreDocument validates totalDurationSec`() {
+        val doc = ScoreDocument(
+            title = "Test Piece",
+            format = ScoreFormat.MUSIC_XML,
+            parts = emptyList(),
+            measures = emptyList(),
+            notes = emptyList(),
+            totalDurationSec = 0.0
+        )
+        assertEquals(ScoreFormat.MUSIC_XML, doc.format)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreDocument(
+                title = "Invalid",
+                format = ScoreFormat.MIDI,
+                parts = emptyList(),
+                measures = emptyList(),
+                notes = emptyList(),
+                totalDurationSec = -1.0
+            )
+        }
+    }
+
+    @Test
+    fun `ScoreTimelineFrame validates chroma size and compares arrays by content`() {
+        val a = ScoreTimelineFrame(
+            timeSec = 1.0,
+            measureNumber = 2,
+            beatInMeasure = 0.5,
+            chroma = FloatArray(12) { it / 12f },
+            activeMidiPitches = intArrayOf(60, 64, 67),
+            isAllRest = false
+        )
+        val b = ScoreTimelineFrame(
+            timeSec = 1.0,
+            measureNumber = 2,
+            beatInMeasure = 0.5,
+            chroma = FloatArray(12) { it / 12f },
+            activeMidiPitches = intArrayOf(60, 64, 67),
+            isAllRest = false
+        )
+        val c = b.copy(activeMidiPitches = intArrayOf(60, 63, 67))
+
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+        assertNotEquals(a, c)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreTimelineFrame(0.0, 1, 0.0, FloatArray(11), intArrayOf(), true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreTimelineFrame(-0.1, 1, 0.0, FloatArray(12), intArrayOf(), true)
+        }
+    }
+
+    @Test
+    fun `ChordSlice and ScoreReferenceTimeline validate invariants and compare arrays by content`() {
+        val sliceA = ChordSlice(
+            startSec = 0.0,
+            endSec = 1.5,
+            measureNumber = 1,
+            beatInMeasure = 0.0,
+            expectedPitches = intArrayOf(60, 64, 67),
+            partByPitch = mapOf(60 to listOf("P1"))
+        )
+        val sliceB = ChordSlice(
+            startSec = 0.0,
+            endSec = 1.5,
+            measureNumber = 1,
+            beatInMeasure = 0.0,
+            expectedPitches = intArrayOf(60, 64, 67),
+            partByPitch = mapOf(60 to listOf("P1"))
+        )
+        assertEquals(sliceA, sliceB)
+        assertEquals(sliceA.hashCode(), sliceB.hashCode())
+        assertNotEquals(sliceA, sliceB.copy(expectedPitches = intArrayOf(60, 65, 67)))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            ChordSlice(2.0, 1.5, 1, 0.0, intArrayOf(60), emptyMap())
+        }
+
+        val timelineA = ScoreReferenceTimeline(
+            hopSec = 0.05,
+            frames = emptyList(),
+            chordSlices = listOf(sliceA),
+            onsetTimesSec = doubleArrayOf(0.0, 0.5, 1.0),
+            measureOnsetTimesSec = mapOf(1 to 0.0)
+        )
+        val timelineB = ScoreReferenceTimeline(
+            hopSec = 0.05,
+            frames = emptyList(),
+            chordSlices = listOf(sliceB),
+            onsetTimesSec = doubleArrayOf(0.0, 0.5, 1.0),
+            measureOnsetTimesSec = mapOf(1 to 0.0)
+        )
+        assertEquals(timelineA, timelineB)
+        assertEquals(timelineA.hashCode(), timelineB.hashCode())
+        assertNotEquals(timelineA, timelineB.copy(onsetTimesSec = doubleArrayOf(0.0, 0.6, 1.0)))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreReferenceTimeline(0.0, emptyList(), emptyList(), doubleArrayOf(), emptyMap())
+        }
+    }
+
+    @Test
+    fun `AudioBuffer computes durationSec, validates sampleRate, and compares samples by content`() {
+        val bufA = AudioBuffer(samples = floatArrayOf(0.0f, 0.5f, -0.5f, 0.25f), sampleRate = 4, sourceFileName = "take1.wav")
+        val bufB = AudioBuffer(samples = floatArrayOf(0.0f, 0.5f, -0.5f, 0.25f), sampleRate = 4, sourceFileName = "take1.wav")
+        val bufC = AudioBuffer(samples = floatArrayOf(0.0f, 0.5f, -0.5f, 0.0f), sampleRate = 4, sourceFileName = "take1.wav")
+
+        assertEquals(1.0, bufA.durationSec, 1e-9)
+        assertEquals(bufA, bufB)
+        assertEquals(bufA.hashCode(), bufB.hashCode())
+        assertNotEquals(bufA, bufC)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            AudioBuffer(samples = floatArrayOf(), sampleRate = 0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AudioBuffer(samples = floatArrayOf(), sampleRate = -44100)
+        }
+    }
+
+    @Test
+    fun `ClinicIssue validates boundaries and compares expectedMidiPitches by content`() {
+        val issueA = ClinicIssue(
+            id = "iss-1",
+            category = IssueCategory.HARMONY,
+            type = IssueType.HARMONY_FLAT,
+            severity = IssueSeverity.WARNING,
+            measureNumber = 12,
+            beatInMeasure = 2.0,
+            scoreStartSec = 24.0,
+            scoreEndSec = 25.0,
+            audioStartSec = 24.1,
+            audioEndSec = 25.1,
+            deviationCents = -26.5,
+            expectedMidiPitches = intArrayOf(64, 68, 71),
+            observedMidiPitch = 64,
+            attributedParts = listOf("Alto"),
+            attributionConfidence = AttributionConfidence.HIGH,
+            titleJa = "ピッチ低下",
+            detailJa = "第12小節で平均-26.5セント低め",
+            adviceJa = "息の支えを保ち、第3音をわずかに高めに意識してください"
+        )
+        val issueB = issueA.copy(expectedMidiPitches = intArrayOf(64, 68, 71))
+        val issueC = issueA.copy(expectedMidiPitches = intArrayOf(64, 67, 71))
+
+        assertEquals(issueA, issueB)
+        assertEquals(issueA.hashCode(), issueB.hashCode())
+        assertNotEquals(issueA, issueC)
+
+        assertThrows(IllegalArgumentException::class.java) { issueA.copy(id = " ") }
+        assertThrows(IllegalArgumentException::class.java) { issueA.copy(scoreEndSec = 23.0) }
+        assertThrows(IllegalArgumentException::class.java) { issueA.copy(audioEndSec = 24.0) }
+        assertThrows(IllegalArgumentException::class.java) { issueA.copy(observedMidiPitch = 128) }
+    }
+
+    @Test
+    fun `AnalysisConfig validates 0 less than warn less than crit thresholds`() {
+        val defaultCfg = AnalysisConfig()
+        assertTrue(defaultCfg.justIntonationTolerance)
+        assertEquals(22.0, defaultCfg.harmonyWarnCents, 1e-9)
+        assertEquals(35.0, defaultCfg.harmonyCritCents, 1e-9)
+
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(harmonyWarnCents = 0.0) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(harmonyWarnCents = 35.0, harmonyCritCents = 35.0) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(harmonyWarnCents = 40.0, harmonyCritCents = 35.0) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(rhythmWarnMs = -5.0) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(rhythmWarnMs = 80.0, rhythmCritMs = 80.0) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(tempoDriftWarnPct = 9.0, tempoDriftCritPct = 8.0) }
+    }
+
+    @Test
+    fun `AnalysisReport, AnalysisProgress, BeatAlignmentPoint, and MeasureDiagnostic validate invariants`() {
+        val point = BeatAlignmentPoint(1.0, 1.02, 1, 2.0, 118.5, 0.92f)
+        assertEquals(1, point.measureNumber)
+        assertThrows(IllegalArgumentException::class.java) { BeatAlignmentPoint(-1.0, 0.0, 1, 0.0, 120.0, 0.5f) }
+        assertThrows(IllegalArgumentException::class.java) { BeatAlignmentPoint(0.0, 0.0, 1, 0.0, 0.0, 0.5f) }
+
+        val diag = MeasureDiagnostic(measureNumber = 1, pitchDriftCents = -12.0, localBpm = 119.0)
+        assertEquals(1, diag.measureNumber)
+        assertThrows(IllegalArgumentException::class.java) { MeasureDiagnostic(measureNumber = 0) }
+        assertThrows(IllegalArgumentException::class.java) { MeasureDiagnostic(measureNumber = 1, localBpm = -10.0) }
+
+        val report = AnalysisReport(
+            id = "rep-1",
+            mode = AnalysisMode.SCORE_GUIDED,
+            scoreTitle = "Piece",
+            audioFileName = "take.m4a",
+            analysisDurationMs = 1500L,
+            alignmentConfidence = 0.95f,
+            overallPitchDriftCents = -4.2,
+            averageBpm = 120.4,
+            expectedBpm = 120.0,
+            totalMeasures = 64,
+            issues = emptyList(),
+            measureDiagnostics = listOf(diag),
+            alignmentCurve = listOf(point),
+            pageLayouts = emptyList()
+        )
+        assertEquals(AnalysisMode.SCORE_GUIDED, report.mode)
+        assertThrows(IllegalArgumentException::class.java) { report.copy(id = "") }
+        assertThrows(IllegalArgumentException::class.java) { report.copy(analysisDurationMs = -1L) }
+        assertThrows(IllegalArgumentException::class.java) { report.copy(alignmentConfidence = 1.01f) }
+        assertThrows(IllegalArgumentException::class.java) { report.copy(totalMeasures = -1) }
+
+        val progress = AnalysisProgress(AnalysisStage.DIAGNOSIS, 0.5f, 0.9f, "診断中")
+        assertEquals(AnalysisStage.DIAGNOSIS, progress.stage)
+        assertThrows(IllegalArgumentException::class.java) { AnalysisProgress(AnalysisStage.DIAGNOSIS, -0.1f, 0.5f, "x") }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisProgress(AnalysisStage.DIAGNOSIS, 0.5f, 1.1f, "x") }
+    }
+
+    @Test
+    fun `Enums contain all expected values`() {
+        assertEquals(4, ScoreFormat.entries.size)
+        assertEquals(2, IssueCategory.entries.size)
+        assertEquals(2, IssueSeverity.entries.size)
+        assertEquals(11, IssueType.entries.size)
+        assertEquals(4, AttributionConfidence.entries.size)
+        assertEquals(5, AnalysisStage.entries.size)
+        assertEquals(3, AnalysisMode.entries.size)
+    }
+}

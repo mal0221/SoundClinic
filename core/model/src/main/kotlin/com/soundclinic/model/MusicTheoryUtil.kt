@@ -1,0 +1,64 @@
+package com.soundclinic.model
+
+import java.text.Normalizer
+import kotlin.math.log2
+import kotlin.math.pow
+
+/**
+ * Pure deterministic helpers for pitch conversion, cent deviation, and file name normalization.
+ */
+object MusicTheoryUtil {
+    private const val A4_MIDI = 69.0
+    private const val A4_FREQ_HZ = 440.0
+    private val NOTE_NAMES = arrayOf(
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+    )
+
+    /**
+     * Converts a MIDI note number (fractional values supported) to frequency in Hz (A4 = 440 Hz).
+     */
+    fun midiToFreqHz(midi: Double): Double {
+        require(midi.isFinite()) { "midi must be finite, was $midi" }
+        return A4_FREQ_HZ * 2.0.pow((midi - A4_MIDI) / 12.0)
+    }
+
+    /**
+     * Converts a positive frequency in Hz to its fractional MIDI note number (A4 = 440 Hz -> 69.0).
+     */
+    fun freqHzToMidi(freqHz: Double): Double {
+        require(freqHz.isFinite() && freqHz > 0.0) {
+            "freqHz must be finite and > 0.0, was $freqHz"
+        }
+        return A4_MIDI + 12.0 * log2(freqHz / A4_FREQ_HZ)
+    }
+
+    /**
+     * Formats an integer MIDI pitch in `0..127` as scientific pitch notation (e.g., `60 -> "C4"`, `58 -> "A#3"`).
+     */
+    fun midiToNoteName(midi: Int): String {
+        require(midi in 0..127) { "midi must be in 0..127, was $midi" }
+        val pitchClass = midi % 12
+        val octave = (midi / 12) - 1
+        return "${NOTE_NAMES[pitchClass]}$octave"
+    }
+
+    /**
+     * Returns the signed pitch difference in cents between [freqHz] and [targetFreqHz].
+     * Positive values mean [freqHz] is sharp relative to [targetFreqHz].
+     */
+    fun centsBetween(freqHz: Double, targetFreqHz: Double): Double {
+        require(freqHz.isFinite() && freqHz > 0.0) {
+            "freqHz must be finite and > 0.0, was $freqHz"
+        }
+        require(targetFreqHz.isFinite() && targetFreqHz > 0.0) {
+            "targetFreqHz must be finite and > 0.0, was $targetFreqHz"
+        }
+        return 1200.0 * log2(freqHz / targetFreqHz)
+    }
+
+    /**
+     * Normalizes a file name to Unicode NFC so macOS NFD Japanese filenames match standard NFC strings.
+     */
+    fun normalizeFileName(name: String): String =
+        Normalizer.normalize(name, Normalizer.Form.NFC)
+}
