@@ -1,0 +1,121 @@
+package com.soundclinic.app.ui.state
+
+import android.graphics.Bitmap
+import com.soundclinic.model.AnalysisConfig
+import com.soundclinic.model.AnalysisProgress
+import com.soundclinic.model.AnalysisReport
+import com.soundclinic.model.ClinicIssue
+import com.soundclinic.model.ScoreDocument
+
+/** Top-level screen route in the SoundClinic workflow. */
+enum class AppScreen {
+    HOME,
+    ANALYZING,
+    FEEDBACK
+}
+
+/** Active diagnostic viewport inside [AppScreen.FEEDBACK]. */
+enum class FeedbackTab {
+    SCORE_CANVAS,
+    PDF_OVERLAY,
+    ISSUE_LIST
+}
+
+/** Active audio source for one-touch A/B comparison playback. */
+enum class PlaybackSourceUi {
+    RECORDING,
+    REFERENCE
+}
+
+/** Summary metadata of an imported score file shown on the Home screen. */
+data class ImportedScoreSummary(
+    val fileName: String,
+    val formatLabel: String,
+    val title: String,
+    val partCount: Int,
+    val measureCount: Int,
+    val tempoBpm: Double?,
+    val hasPdf: Boolean
+)
+
+/** Summary metadata of a selected or recorded audio source. */
+data class AudioSourceSummary(
+    val fileName: String,
+    val durationSec: Double,
+    val isRecordedInApp: Boolean
+)
+
+/** Live state of the in-app microphone recorder strip. */
+data class RecorderUiState(
+    val isRecording: Boolean = false,
+    val elapsedMs: Long = 0L,
+    val currentDb: Float = -60f,
+    val waveformPeaks: List<Float> = emptyList(),
+    val hasPermission: Boolean = false
+)
+
+/** Playback state shared between the score playhead and MeasureDetailSheet A/B controls. */
+data class PlaybackUiState(
+    val isPlaying: Boolean = false,
+    val source: PlaybackSourceUi = PlaybackSourceUi.RECORDING,
+    val currentSec: Double = 0.0,
+    val soloPartId: String? = null
+)
+
+/**
+ * Single immutable root UI state rendered by [com.soundclinic.app.ui.SoundClinicApp].
+ * Designed for unidirectional data flow from PR-6 (`ClinicViewModel`).
+ */
+data class ClinicUiState(
+    val screen: AppScreen = AppScreen.HOME,
+    val scoreSummary: ImportedScoreSummary? = null,
+    val scoreDocument: ScoreDocument? = null,
+    val audioSummary: AudioSourceSummary? = null,
+    val recorder: RecorderUiState = RecorderUiState(),
+    val analysisConfig: AnalysisConfig = AnalysisConfig(),
+    val analysisProgress: AnalysisProgress? = null,
+    val report: AnalysisReport? = null,
+    val activeFeedbackTab: FeedbackTab = FeedbackTab.SCORE_CANVAS,
+    val filterState: FeedbackFilterState = FeedbackFilterState(),
+    val selectedMeasureNumber: Int? = null,
+    val selectedIssueId: String? = null,
+    val playback: PlaybackUiState = PlaybackUiState(),
+    val pdfPageBitmap: Bitmap? = null,
+    val pdfCurrentPage: Int = 0,
+    val pdfTotalPages: Int = 0,
+    val hasSampleAssets: Boolean = false,
+    val errorMessageJa: String? = null
+) {
+    /** True when the user can launch diagnostic analysis from the Home screen. */
+    val canStartAnalysis: Boolean
+        get() = audioSummary != null && !recorder.isRecording
+}
+
+/**
+ * Pure UI event callbacks emitted upward to the controller / ViewModel.
+ */
+data class ClinicUiCallbacks(
+    val onPickScore: () -> Unit = {},
+    val onPickPdf: () -> Unit = {},
+    val onClearScore: () -> Unit = {},
+    val onLoadSampleAssets: () -> Unit = {},
+    val onPickAudio: () -> Unit = {},
+    val onClearAudio: () -> Unit = {},
+    val onStartRecording: () -> Unit = {},
+    val onStopRecording: () -> Unit = {},
+    val onRequestRecordPermission: () -> Unit = {},
+    val onToggleJustIntonation: (Boolean) -> Unit = {},
+    val onStartAnalysis: () -> Unit = {},
+    val onCancelAnalysis: () -> Unit = {},
+    val onNavigateHome: () -> Unit = {},
+    val onSelectFeedbackTab: (FeedbackTab) -> Unit = {},
+    val onUpdateFilter: (FeedbackFilterState) -> Unit = {},
+    val onSelectMeasure: (Int) -> Unit = {},
+    val onSelectIssue: (ClinicIssue) -> Unit = {},
+    val onDismissSelection: () -> Unit = {},
+    val onTogglePlayPause: () -> Unit = {},
+    val onSelectPlaybackSource: (PlaybackSourceUi) -> Unit = {},
+    val onSelectSoloPart: (String?) -> Unit = {},
+    val onSelectPdfPage: (Int) -> Unit = {},
+    val onDismissError: () -> Unit = {}
+)

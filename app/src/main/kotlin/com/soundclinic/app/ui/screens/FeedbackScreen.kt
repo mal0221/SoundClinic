@@ -1,0 +1,576 @@
+package com.soundclinic.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.soundclinic.app.ui.components.ChevronLeftIcon
+import com.soundclinic.app.ui.components.InteractiveScoreCanvas
+import com.soundclinic.app.ui.components.MeasureDetailSheet
+import com.soundclinic.app.ui.components.PdfOverlayViewer
+import com.soundclinic.app.ui.components.SwissCategoryTag
+import com.soundclinic.app.ui.components.SwissFilterChip
+import com.soundclinic.app.ui.components.SwissHairlineDivider
+import com.soundclinic.app.ui.components.SwissOutlineButton
+import com.soundclinic.app.ui.components.SwissSegmentedSwitch
+import com.soundclinic.app.ui.components.SwissSeverityBadge
+import com.soundclinic.app.ui.state.ClinicFormatters
+import com.soundclinic.app.ui.state.ClinicUiCallbacks
+import com.soundclinic.app.ui.state.ClinicUiState
+import com.soundclinic.app.ui.state.FeedbackFilterState
+import com.soundclinic.app.ui.state.FeedbackTab
+import com.soundclinic.app.ui.state.extractAttributedPartNames
+import com.soundclinic.app.ui.state.filterIssues
+import com.soundclinic.app.ui.theme.SwissColors
+import com.soundclinic.app.ui.theme.tabular
+import com.soundclinic.model.AnalysisReport
+import com.soundclinic.model.ClinicIssue
+import com.soundclinic.model.IssueCategory
+import com.soundclinic.model.IssueSeverity
+
+/**
+ * Main Swiss diagnostic feedback workspace hosting:
+ * - Summary telemetry strip (pitch drift, BPM, harmony/rhythm counts, warnings)
+ * - 3-segment switcher (`楽譜` | `PDF原譜` | `指摘一覧`) + filter controls
+ * - Active viewport ([InteractiveScoreCanvas], [PdfOverlayViewer], or dense tabular IssueList)
+ * - Docked [MeasureDetailSheet] with one-touch Recording <-> Reference A/B playback
+ */
+@Composable
+fun FeedbackScreen(
+    state: ClinicUiState,
+    callbacks: ClinicUiCallbacks,
+    modifier: Modifier = Modifier
+) {
+    val report = state.report
+    val allIssues = report?.issues.orEmpty()
+    val filteredIssues = remember(allIssues, state.filterState) {
+        filterIssues(allIssues, state.filterState)
+    }
+    val attributedParts = remember(allIssues) {
+        extractAttributedPartNames(allIssues)
+    }
+
+    val selectedIssue = remember(allIssues, state.selectedIssueId) {
+        allIssues.firstOrNull { it.id == state.selectedIssueId }
+    }
+    val effectiveMeasureNumber = state.selectedMeasureNumber ?: selectedIssue?.measureNumber
+    val issuesForSelectedMeasure = remember(filteredIssues, allIssues, effectiveMeasureNumber) {
+        if (effectiveMeasureNumber == null) {
+            emptyList()
+        } else {
+            val fromFiltered = filteredIssues.filter { it.measureNumber == effectiveMeasureNumber }
+            if (fromFiltered.isNotEmpty()) fromFiltered else allIssues.filter { it.measureNumber == effectiveMeasureNumber }
+        }
+    }
+    val activeDetailIssue = selectedIssue ?: issuesForSelectedMeasure.firstOrNull()
+    val selectedMeasureDiag = remember(report, effectiveMeasureNumber) {
+        if (effectiveMeasureNumber == null) null
+        else report?.measureDiagnostics?.firstOrNull { it.measureNumber == effectiveMeasureNumber }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SwissColors.White)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // Top navigation & title bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .border(1.dp, SwissColors.Hairline)
+                        .background(SwissColors.White)
+                        .clickable(onClick = callbacks.onNavigateHome)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ChevronLeftIcon(color = SwissColors.Ink, size = 12.dp)
+                    Text(
+                        text = "戻る",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SwissColors.Ink
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = report?.scoreTitle?.takeIf { it.isNotBlank() }
+                            ?: report?.audioFileName
+                            ?: "診断結果",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = SwissColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (report != null) {
+                        Text(
+                            text = ClinicFormatters.analysisModeLabelJa(report.mode),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SwissColors.InkSecondary
+                        )
+                    }
+                }
+            }
+        }
+        SwissHairlineDivider(color = SwissColors.Ink)
+
+        // Summary metrics bar
+        if (report != null) {
+            ReportSummaryStrip(report = report)
+            SwissHairlineDivider()
+
+            if (report.warnings.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SwissColors.SwissRedTint)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    report.warnings.forEach { warning ->
+                        Text(
+                            text = warning,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SwissColors.SwissRed
+                        )
+                    }
+                }
+                SwissHairlineDivider(color = SwissColors.SwissRed)
+            }
+        }
+
+        // 3-segment Swiss view switcher (`楽譜` | `PDF原譜` | `指摘一覧`)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SwissColors.NeutralSurface)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            SwissSegmentedSwitch(
+                items = listOf(
+                    FeedbackTab.SCORE_CANVAS to "楽譜",
+                    FeedbackTab.PDF_OVERLAY to "PDF原譜",
+                    FeedbackTab.ISSUE_LIST to "指摘一覧"
+                ),
+                selected = state.activeFeedbackTab,
+                onSelect = callbacks.onSelectFeedbackTab,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Compact filter strip
+        IssueFilterStrip(
+            filterState = state.filterState,
+            partNames = attributedParts,
+            onUpdateFilter = callbacks.onUpdateFilter
+        )
+        SwissHairlineDivider()
+
+        // Main diagnostic viewport
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            when (state.activeFeedbackTab) {
+                FeedbackTab.SCORE_CANVAS -> {
+                    val scoreDoc = state.scoreDocument
+                    if (scoreDoc != null) {
+                        InteractiveScoreCanvas(
+                            score = scoreDoc,
+                            issues = filteredIssues,
+                            selectedMeasureNumber = effectiveMeasureNumber,
+                            selectedIssueId = activeDetailIssue?.id,
+                            playback = state.playback,
+                            onSelectMeasure = callbacks.onSelectMeasure,
+                            onSelectIssue = callbacks.onSelectIssue
+                        )
+                    } else {
+                        NoScoreCanvasFallback(
+                            onJumpToIssueList = { callbacks.onSelectFeedbackTab(FeedbackTab.ISSUE_LIST) },
+                            onPickScore = callbacks.onNavigateHome
+                        )
+                    }
+                }
+
+                FeedbackTab.PDF_OVERLAY -> {
+                    PdfOverlayViewer(
+                        pageBitmap = state.pdfPageBitmap,
+                        currentPage = state.pdfCurrentPage,
+                        totalPages = state.pdfTotalPages,
+                        pageLayouts = report?.pageLayouts.orEmpty(),
+                        issues = filteredIssues,
+                        selectedMeasureNumber = effectiveMeasureNumber,
+                        onSelectPage = callbacks.onSelectPdfPage,
+                        onSelectMeasure = callbacks.onSelectMeasure,
+                        onPickPdf = callbacks.onPickPdf
+                    )
+                }
+
+                FeedbackTab.ISSUE_LIST -> {
+                    IssueListViewport(
+                        issues = filteredIssues,
+                        selectedIssueId = activeDetailIssue?.id,
+                        onTapIssue = { issue ->
+                            callbacks.onSelectIssue(issue)
+                            if (state.scoreDocument != null) {
+                                callbacks.onSelectFeedbackTab(FeedbackTab.SCORE_CANVAS)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        // Docked Measure Detail & A/B Playback Sheet
+        if (effectiveMeasureNumber != null) {
+            MeasureDetailSheet(
+                measureNumber = effectiveMeasureNumber,
+                measureDiagnostic = selectedMeasureDiag,
+                measureIssues = issuesForSelectedMeasure,
+                activeIssue = activeDetailIssue,
+                parts = state.scoreDocument?.parts.orEmpty(),
+                hasScoreReference = state.scoreDocument != null,
+                playback = state.playback,
+                onSelectIssue = callbacks.onSelectIssue,
+                onDismiss = callbacks.onDismissSelection,
+                onTogglePlayPause = callbacks.onTogglePlayPause,
+                onSelectPlaybackSource = callbacks.onSelectPlaybackSource,
+                onSelectSoloPart = callbacks.onSelectSoloPart
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReportSummaryStrip(report: AnalysisReport) {
+    val harmonyCount = report.issues.count { it.category == IssueCategory.HARMONY }
+    val rhythmCount = report.issues.count { it.category == IssueCategory.RHYTHM }
+
+    val driftText = report.overallPitchDriftCents?.let { ClinicFormatters.formatCents(it) } ?: "--"
+    val avgBpm = report.averageBpm
+    val expBpm = report.expectedBpm
+    val bpmText = when {
+        avgBpm != null && expBpm != null ->
+            "${ClinicFormatters.formatBpm(avgBpm)} / ${ClinicFormatters.formatBpm(expBpm)}"
+        avgBpm != null -> ClinicFormatters.formatBpm(avgBpm)
+        else -> "--"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SwissColors.White)
+    ) {
+        SummaryMetricCell(
+            label = "全体ピッチ",
+            value = driftText,
+            modifier = Modifier.weight(1f)
+        )
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(44.dp)
+                .background(SwissColors.Hairline)
+        )
+        SummaryMetricCell(
+            label = "平均 / 基準BPM",
+            value = bpmText,
+            modifier = Modifier.weight(1.35f)
+        )
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(44.dp)
+                .background(SwissColors.Hairline)
+        )
+        SummaryMetricCell(
+            label = "和声",
+            value = "${harmonyCount}件",
+            highlight = harmonyCount > 0,
+            modifier = Modifier.weight(0.75f)
+        )
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(44.dp)
+                .background(SwissColors.Hairline)
+        )
+        SummaryMetricCell(
+            label = "リズム",
+            value = "${rhythmCount}件",
+            highlight = rhythmCount > 0,
+            modifier = Modifier.weight(0.75f)
+        )
+    }
+}
+
+@Composable
+private fun SummaryMetricCell(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    highlight: Boolean = false
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = SwissColors.InkMuted,
+            maxLines = 1
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge.tabular().copy(fontWeight = FontWeight.Bold),
+            color = if (highlight) SwissColors.SwissRed else SwissColors.Ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun IssueFilterStrip(
+    filterState: FeedbackFilterState,
+    partNames: List<String>,
+    onUpdateFilter: (FeedbackFilterState) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SwissColors.White)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SwissFilterChip(
+            label = "すべて",
+            selected = !filterState.isActive,
+            onClick = { onUpdateFilter(FeedbackFilterState()) }
+        )
+        SwissFilterChip(
+            label = "和声",
+            selected = filterState.categoryFilter == IssueCategory.HARMONY,
+            onClick = {
+                val next = if (filterState.categoryFilter == IssueCategory.HARMONY) null else IssueCategory.HARMONY
+                onUpdateFilter(filterState.copy(categoryFilter = next))
+            }
+        )
+        SwissFilterChip(
+            label = "リズム",
+            selected = filterState.categoryFilter == IssueCategory.RHYTHM,
+            onClick = {
+                val next = if (filterState.categoryFilter == IssueCategory.RHYTHM) null else IssueCategory.RHYTHM
+                onUpdateFilter(filterState.copy(categoryFilter = next))
+            }
+        )
+        SwissFilterChip(
+            label = "重大のみ",
+            selected = filterState.severityFilter == IssueSeverity.CRITICAL,
+            onClick = {
+                val next = if (filterState.severityFilter == IssueSeverity.CRITICAL) null else IssueSeverity.CRITICAL
+                onUpdateFilter(filterState.copy(severityFilter = next))
+            },
+            accentWhenSelected = true
+        )
+
+        if (partNames.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(SwissColors.Hairline)
+            )
+            partNames.forEach { part ->
+                val isPartSelected = filterState.partFilter.equals(part, ignoreCase = true)
+                SwissFilterChip(
+                    label = part,
+                    selected = isPartSelected,
+                    onClick = {
+                        onUpdateFilter(
+                            filterState.copy(partFilter = if (isPartSelected) null else part)
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IssueListViewport(
+    issues: List<ClinicIssue>,
+    selectedIssueId: String?,
+    onTapIssue: (ClinicIssue) -> Unit
+) {
+    if (issues.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Text(
+                text = "条件に一致する指摘事項はありません。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = SwissColors.InkSecondary
+            )
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SwissColors.White)
+    ) {
+        itemsIndexed(
+            items = issues,
+            key = { index, issue -> "${issue.id}#$index" }
+        ) { _, issue ->
+            val isSelected = issue.id == selectedIssueId
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (isSelected) SwissColors.NeutralSurface else SwissColors.White)
+                    .clickable { onTapIssue(issue) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Left measure/beat tabular folio column
+                Column(
+                    modifier = Modifier.width(56.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = ClinicFormatters.formatMeasureIndex(issue.measureNumber),
+                        style = MaterialTheme.typography.titleSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                        color = SwissColors.Ink
+                    )
+                    Text(
+                        text = ClinicFormatters.formatBeat(issue.beatInMeasure),
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = SwissColors.InkMuted
+                    )
+                }
+
+                // Center title, tags, and attributed parts
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SwissCategoryTag(category = issue.category)
+                        SwissSeverityBadge(severity = issue.severity)
+                        if (issue.attributedParts.isNotEmpty()) {
+                            Text(
+                                text = issue.attributedParts.joinToString("/"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SwissColors.InkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Text(
+                        text = issue.titleJa,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = SwissColors.Ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Right quantitative tabular deviation badge
+                Text(
+                    text = ClinicFormatters.issueShortMetric(issue),
+                    style = MaterialTheme.typography.titleSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.SwissRed
+                )
+            }
+            SwissHairlineDivider()
+        }
+    }
+}
+
+@Composable
+private fun NoScoreCanvasFallback(
+    onJumpToIssueList: () -> Unit,
+    onPickScore: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "楽譜データが未読み込みのため、楽譜Canvasは表示できません",
+                style = MaterialTheme.typography.titleMedium,
+                color = SwissColors.Ink
+            )
+            Text(
+                text = "音響単独診断の結果は「指摘一覧」タブから確認できます。楽譜（.mxl / .mscz / .mid）を追加すると五線譜上に直接指摘を重ねて表示できます。",
+                style = MaterialTheme.typography.bodySmall,
+                color = SwissColors.InkSecondary
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SwissOutlineButton(
+                    text = "指摘一覧を表示",
+                    onClick = onJumpToIssueList,
+                    accent = true
+                )
+                SwissOutlineButton(
+                    text = "ホームへ戻る",
+                    onClick = onPickScore
+                )
+            }
+        }
+    }
+}
