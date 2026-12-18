@@ -6,9 +6,7 @@ import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -18,8 +16,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -183,15 +179,14 @@ class SoundClinicInstrumentedTest {
         waitForText("確認済にする", timeoutMillis = 5_000L)
         composeRule.onNodeWithText("確認済にする").assertIsDisplayed().performClick()
         waitForText("確認済", timeoutMillis = 5_000L)
-        composeRule.onNodeWithText("確認済").assertIsDisplayed()
+        composeRule.onAllNodes(hasText("確認済")).onFirst().assertIsDisplayed()
 
-        // Scroll MeasureDetailSheet's vertical container to reveal the bottom playback & speed bar
-        composeRule.onNode(hasScrollAction() and hasAnyDescendant(hasText("重ね聴き")))
-            .performTouchInput { swipeUp() }
-
-        // Verify 3-way playback segments (MIX "重ね聴き", REFERENCE "お手本") & slowdown trainer ("0.75x")
+        // Verify pinned bottom playback dock is immediately visible without scrolling:
+        // 3-way playback segments (MIX "重ね聴き", REFERENCE "お手本"), Part Mixer ("全パート"), & slowdown ("0.75x")
         composeRule.onNodeWithText("重ね聴き").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("お手本").assertIsDisplayed().performClick()
+        waitForText("全パート", timeoutMillis = 5_000L)
+        composeRule.onNodeWithText("全パート").assertIsDisplayed()
         composeRule.onNodeWithText("0.75x").assertIsDisplayed().performClick()
 
         // Expand Just Intonation Voicing Guide ("純正律ガイド") and verify real chord voicing rows (Lead, Bass)
