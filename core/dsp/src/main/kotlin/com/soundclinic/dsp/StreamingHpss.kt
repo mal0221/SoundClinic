@@ -70,7 +70,8 @@ class StreamingHpss(
         val slot = totalPushed % temporalKernel
         var ringBase = slot
         for (b in 0 until binCount) {
-            ring[ringBase] = magSpectrum[minBin + b]
+            val raw = magSpectrum[minBin + b]
+            ring[ringBase] = if (raw.isFinite() && raw >= 0f) raw else 0f
             ringBase += temporalKernel
         }
         totalPushed++
@@ -160,15 +161,22 @@ class StreamingHpss(
             System.arraycopy(centerFrame, fStart, scratchSpectral, 0, validSpectralCount)
             val p = medianInPlace(scratchSpectral, validSpectralCount)
 
-            // 3. Wiener soft masks
-            val h2 = h * h
-            val p2 = p * p
-            val denom = h2 + p2 + WIENER_EPS
+            // 3. Wiener soft masks (Double precision avoids Float^2 overflow on extreme amplitudes)
+            val hD = if (h.isFinite() && h >= 0f) h.toDouble() else 0.0
+            val pD = if (p.isFinite() && p >= 0f) p.toDouble() else 0.0
+            val h2 = hD * hD
+            val p2 = pD * pD
+            val denom = h2 + p2 + WIENER_EPS.toDouble()
+            val harmMask = if (h2.isFinite() && denom.isFinite() && denom > 0.0) h2 / denom else 0.0
+            val percMask = if (p2.isFinite() && denom.isFinite() && denom > 0.0) p2 / denom else 0.0
+            val magD = if (mag.isFinite() && mag >= 0f) mag.toDouble() else 0.0
             if (outHarm != null) {
-                outHarm[minBin + b] = mag * (h2 / denom)
+                val v = (magD * harmMask).toFloat()
+                outHarm[minBin + b] = if (v.isFinite()) v else 0f
             }
             if (outPerc != null) {
-                outPerc[minBin + b] = mag * (p2 / denom)
+                val v = (magD * percMask).toFloat()
+                outPerc[minBin + b] = if (v.isFinite()) v else 0f
             }
         }
     }
@@ -215,7 +223,7 @@ class StreamingHpss(
             return when (count) {
                 0 -> 0f
                 1 -> arr[0]
-                2 -> 0.5f * (arr[0] + arr[1])
+                2 -> (0.5 * (arr[0].toDouble() + arr[1].toDouble())).toFloat()
                 3 -> median3(arr[0], arr[1], arr[2])
                 9 -> median9(arr)
                 else -> quickSelectKth(arr, count, count ushr 1)

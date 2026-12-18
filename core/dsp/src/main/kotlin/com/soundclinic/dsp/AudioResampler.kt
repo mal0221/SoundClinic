@@ -73,17 +73,17 @@ object AudioResampler {
                 mono[i] = if (s.isFinite()) s else 0f
             }
         } else {
-            val invChannels = 1.0f / channels.toFloat()
+            val invChannels = 1.0 / channels.toDouble()
             var idx = 0
             for (i in 0 until frameCount) {
-                var sum = 0f
+                var sum = 0.0
                 for (c in 0 until channels) {
                     val s = pcm[idx++]
                     if (s.isFinite()) {
-                        sum += s
+                        sum += s.toDouble()
                     }
                 }
-                mono[i] = sum * invChannels
+                mono[i] = toFiniteFloat(sum * invChannels)
             }
         }
         return mono
@@ -95,22 +95,22 @@ object AudioResampler {
         for (outIdx in 0 until outLen) {
             val center = outIdx * 3
             if (center >= frameCount) break
-            var acc = 0f
+            var acc = 0.0
             if (center >= FIR_HALF && center + FIR_HALF < frameCount) {
                 val base = center - FIR_HALF
                 for (k in 0 until FIR_TAP_COUNT) {
-                    acc += kernel[k] * mono[base + k]
+                    acc += kernel[k].toDouble() * mono[base + k].toDouble()
                 }
             } else {
                 val start = center - FIR_HALF
                 for (k in 0 until FIR_TAP_COUNT) {
                     val src = start + k
                     if (src in 0 until frameCount) {
-                        acc += kernel[k] * mono[src]
+                        acc += kernel[k].toDouble() * mono[src].toDouble()
                     }
                 }
             }
-            out[outIdx] = acc
+            out[outIdx] = toFiniteFloat(acc)
         }
         return out
     }
@@ -125,12 +125,12 @@ object AudioResampler {
             out[i] = convolveAtBoundary(mono, kernel, i)
         }
         for (i in interiorStart until interiorEnd) {
-            var acc = 0f
+            var acc = 0.0
             val base = i - FIR_HALF
             for (k in 0 until FIR_TAP_COUNT) {
-                acc += kernel[k] * mono[base + k]
+                acc += kernel[k].toDouble() * mono[base + k].toDouble()
             }
-            out[i] = acc
+            out[i] = toFiniteFloat(acc)
         }
         for (i in interiorEnd until n) {
             out[i] = convolveAtBoundary(mono, kernel, i)
@@ -139,16 +139,16 @@ object AudioResampler {
     }
 
     private fun convolveAtBoundary(mono: FloatArray, kernel: FloatArray, center: Int): Float {
-        var acc = 0f
+        var acc = 0.0
         val n = mono.size
         val start = center - FIR_HALF
         for (k in 0 until FIR_TAP_COUNT) {
             val src = start + k
             if (src in 0 until n) {
-                acc += kernel[k] * mono[src]
+                acc += kernel[k].toDouble() * mono[src].toDouble()
             }
         }
-        return acc
+        return toFiniteFloat(acc)
     }
 
     private fun linearResample(src: FloatArray, sourceSampleRate: Int, outLen: Int): FloatArray {
@@ -159,10 +159,23 @@ object AudioResampler {
             val pos = i * step
             val i0 = floor(pos).toInt().coerceIn(0, lastIdx)
             val i1 = (i0 + 1).coerceAtMost(lastIdx)
-            val frac = (pos - i0).toFloat()
-            out[i] = src[i0] + (src[i1] - src[i0]) * frac
+            val frac = pos - i0.toDouble()
+            val v0 = src[i0].toDouble()
+            val v1 = src[i1].toDouble()
+            out[i] = toFiniteFloat(v0 + (v1 - v0) * frac)
         }
         return out
+    }
+
+    private fun toFiniteFloat(value: Double): Float {
+        if (!value.isFinite()) return 0f
+        val f = value.toFloat()
+        return when {
+            f.isFinite() -> f
+            value > 0.0 -> Float.MAX_VALUE
+            value < 0.0 -> -Float.MAX_VALUE
+            else -> 0f
+        }
     }
 
     internal fun buildLowpassKernel(sampleRate: Int): FloatArray {

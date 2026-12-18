@@ -10,6 +10,7 @@ import com.soundclinic.model.IssueType
 import com.soundclinic.model.MusicTheoryUtil
 import com.soundclinic.model.ScoreDocument
 import com.soundclinic.model.ScoreReferenceTimeline
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -61,6 +62,8 @@ class HarmonyDeviationDetector {
 
         val avgSalience = FloatArray(PitchSalienceExtractor.NUM_CENT_BINS)
         val avgDirect = FloatArray(PitchSalienceExtractor.NUM_SEMITONES)
+        val sumSalience = DoubleArray(PitchSalienceExtractor.NUM_CENT_BINS)
+        val sumDirect = DoubleArray(PitchSalienceExtractor.NUM_SEMITONES)
 
         for (slice in timeline.chordSlices) {
             val expected = slice.expectedPitches
@@ -82,35 +85,39 @@ class HarmonyDeviationDetector {
             val fEnd = floor(trimEnd / salience.hopSec).toInt()
                 .coerceIn(fStart, salience.numFrames - 1)
 
-            avgSalience.fill(0f)
-            avgDirect.fill(0f)
+            sumSalience.fill(0.0)
+            sumDirect.fill(0.0)
             val activeFrames = ArrayList<Int>(fEnd - fStart + 1)
             for (f in fStart..fEnd) {
                 if (salience.frameRms[f] >= activeRmsThresh) {
                     activeFrames.add(f)
                     val salBase = f * PitchSalienceExtractor.NUM_CENT_BINS
                     for (b in 0 until PitchSalienceExtractor.NUM_CENT_BINS) {
-                        avgSalience[b] += salience.salience[salBase + b]
+                        val sVal = salience.salience[salBase + b]
+                        if (sVal.isFinite()) sumSalience[b] += sVal.toDouble()
                     }
                     val dirBase = f * PitchSalienceExtractor.NUM_SEMITONES
                     for (s in 0 until PitchSalienceExtractor.NUM_SEMITONES) {
-                        avgDirect[s] += salience.directSemitoneEnergy[dirBase + s]
+                        val dVal = salience.directSemitoneEnergy[dirBase + s]
+                        if (dVal.isFinite()) sumDirect[s] += dVal.toDouble()
                     }
                 }
             }
             val activeCount = activeFrames.size
             if (activeCount == 0) continue
 
-            val invCount = 1.0f / activeCount.toFloat()
+            val invCount = 1.0 / activeCount.toDouble()
             var globalMaxSal = 0f
             for (b in 0 until PitchSalienceExtractor.NUM_CENT_BINS) {
-                val v = avgSalience[b] * invCount
+                val raw = (sumSalience[b] * invCount).toFloat()
+                val v = if (raw.isFinite()) raw else 0f
                 avgSalience[b] = v
                 if (v > globalMaxSal) globalMaxSal = v
             }
             var globalMaxDirect = 0f
             for (s in 0 until PitchSalienceExtractor.NUM_SEMITONES) {
-                val v = avgDirect[s] * invCount
+                val raw = (sumDirect[s] * invCount).toFloat()
+                val v = if (raw.isFinite()) raw else 0f
                 avgDirect[s] = v
                 if (v > globalMaxDirect) globalMaxDirect = v
             }
@@ -193,7 +200,13 @@ class HarmonyDeviationDetector {
 
                 sliceCandidates.add(
                     ClinicIssue(
-                        id = "wrong_${slice.measureNumber}_${obsMidiInt}",
+                        id = buildSliceIssueId(
+                            prefix = "wrong",
+                            measureNumber = slice.measureNumber,
+                            beatInMeasure = slice.beatInMeasure,
+                            pitch = obsMidiInt,
+                            parts = attribution.parts
+                        ),
                         category = IssueCategory.HARMONY,
                         type = IssueType.HARMONY_WRONG_TONE,
                         severity = IssueSeverity.CRITICAL,
@@ -246,7 +259,13 @@ class HarmonyDeviationDetector {
                             val noteName = MusicTheoryUtil.midiToNoteName(p)
                             sliceCandidates.add(
                                 ClinicIssue(
-                                    id = "missing_${slice.measureNumber}_$p",
+                                    id = buildSliceIssueId(
+                                        prefix = "missing",
+                                        measureNumber = slice.measureNumber,
+                                        beatInMeasure = slice.beatInMeasure,
+                                        pitch = p,
+                                        parts = parts
+                                    ),
                                     category = IssueCategory.HARMONY,
                                     type = IssueType.HARMONY_MISSING_TONE,
                                     severity = IssueSeverity.WARNING,
@@ -338,7 +357,14 @@ class HarmonyDeviationDetector {
 
                     sliceCandidates.add(
                         ClinicIssue(
-                            id = "int_${slice.measureNumber}_${p}_${type.name}",
+                            id = buildSliceIssueId(
+                                prefix = "int",
+                                measureNumber = slice.measureNumber,
+                                beatInMeasure = slice.beatInMeasure,
+                                pitch = p,
+                                parts = parts,
+                                extra = type.name
+                            ),
                             category = IssueCategory.HARMONY,
                             type = type,
                             severity = severity,
@@ -520,17 +546,16 @@ class HarmonyDeviationDetector {
         }
 
         val result = ArrayList<ClinicIssue>(grouped.size)
+        val usedIds = HashSet<String>(grouped.size)
         for ((_, list) in grouped) {
-            if (list.size == 1) {
-                result.add(list[0])
-                continue
-            }
-            val first = list.minBy { it.scoreStartSec }
-            val worst = list.maxBy {
-                val sevScore = if (it.severity == IssueSeverity.CRITICAL) 1000.0 else 0.0
-                sevScore + abs(it.deviationCents ?: 0.0)
-            }
-            result.add(
+            val chosen = if (list.size == 1) {
+                list[0]
+            } else {
+                val first = list.minBy { it.scoreStartSec }
+                val worst = list.maxBy {
+                    val sevScore = if (it.severity == IssueSeverity.CRITICAL) 1000.0 else 0.0
+                    sevScore + abs(it.deviationCents ?: 0.0)
+                }
                 worst.copy(
                     id = first.id,
                     beatInMeasure = first.beatInMeasure,
@@ -539,7 +564,19 @@ class HarmonyDeviationDetector {
                     audioStartSec = list.minOf { it.audioStartSec },
                     audioEndSec = list.maxOf { it.audioEndSec }
                 )
-            )
+            }
+            val uniqueId = if (usedIds.add(chosen.id)) {
+                chosen.id
+            } else {
+                var suffix = 2
+                var candidate = "${chosen.id}_$suffix"
+                while (!usedIds.add(candidate)) {
+                    suffix++
+                    candidate = "${chosen.id}_$suffix"
+                }
+                candidate
+            }
+            result.add(if (uniqueId == chosen.id) chosen else chosen.copy(id = uniqueId))
         }
         return result
     }
@@ -668,6 +705,31 @@ class HarmonyDeviationDetector {
         return if (hasCloseNeighbor) AttributionConfidence.MEDIUM else AttributionConfidence.HIGH
     }
 
+    private fun buildSliceIssueId(
+        prefix: String,
+        measureNumber: Int,
+        beatInMeasure: Double,
+        pitch: Int,
+        parts: List<String>,
+        extra: String? = null
+    ): String {
+        val beatToken = (beatInMeasure * 100.0).roundToInt().coerceAtLeast(0)
+        val partToken = if (parts.isEmpty()) {
+            "ensemble"
+        } else {
+            val slug = parts.joinToString("-") { p ->
+                p.trim().replace(Regex("[^\\p{L}\\p{N}]+"), "_").trim('_').ifEmpty { "p" }
+            }
+            val hash = parts.joinToString("\u0000").hashCode().toUInt().toString(16)
+            "${slug}_$hash"
+        }
+        return if (extra != null) {
+            "${prefix}_${measureNumber}_b${beatToken}_${pitch}_${extra}_${partToken}"
+        } else {
+            "${prefix}_${measureNumber}_b${beatToken}_${pitch}_${partToken}"
+        }
+    }
+
     private fun formatPartLabel(parts: List<String>): String =
         if (parts.isEmpty()) "該当パート" else parts.joinToString("・")
 
@@ -676,7 +738,7 @@ class HarmonyDeviationDetector {
         return if (abs(rounded - rounded.roundToInt()) < 0.1) {
             rounded.roundToInt().toString()
         } else {
-            String.format("%.1f", rounded)
+            String.format(Locale.US, "%.1f", rounded)
         }
     }
 

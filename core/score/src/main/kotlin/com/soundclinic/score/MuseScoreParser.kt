@@ -49,10 +49,13 @@ internal object MuseScoreParser {
         val tempoPoints: List<TempoPoint>
     ) {
         fun beatToSecOffset(beatOffset: Double): Double {
+            if (!beatOffset.isFinite()) {
+                throw ScoreParseException("Non-finite beat offset in MuseScore measure $number")
+            }
             val clampedBeat = beatOffset.coerceAtLeast(0.0)
             if (tempoPoints.size <= 1) {
                 val bpm = tempoPoints.firstOrNull()?.bpm ?: tempoBpm
-                return clampedBeat * 60.0 / bpm
+                return ScoreIoSecurity.requireValidTimeSec(clampedBeat * 60.0 / bpm, "measure beat offset")
             }
             var sec = 0.0
             var cursor = 0.0
@@ -61,6 +64,9 @@ internal object MuseScoreParser {
                 if (tp.beatOffset >= clampedBeat) break
                 if (tp.beatOffset > cursor) {
                     sec += (tp.beatOffset - cursor) * 60.0 / currentBpm
+                    if (!sec.isFinite() || sec > ScoreIoSecurity.MAX_SCORE_DURATION_SEC) {
+                        throw ScoreParseException("MuseScore timing overflow in measure $number")
+                    }
                     cursor = tp.beatOffset
                 }
                 currentBpm = tp.bpm
@@ -68,7 +74,7 @@ internal object MuseScoreParser {
             if (clampedBeat > cursor) {
                 sec += (clampedBeat - cursor) * 60.0 / currentBpm
             }
-            return sec
+            return ScoreIoSecurity.requireValidTimeSec(sec, "measure beat offset")
         }
     }
 
@@ -133,7 +139,10 @@ internal object MuseScoreParser {
             )
         }
 
-        val totalDurationSec = measures.lastOrNull()?.let { it.startSec + it.durationSec } ?: 0.0
+        val totalDurationSec = ScoreIoSecurity.requireValidTimeSec(
+            measures.lastOrNull()?.let { it.startSec + it.durationSec } ?: 0.0,
+            "totalDurationSec"
+        )
         val parts = partsMeta.map { m ->
             ScorePart(
                 id = m.id,
@@ -414,13 +423,14 @@ internal object MuseScoreParser {
 
                         "Tempo" -> {
                             val bps = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(child, "tempo"))
-                            if (bps != null && bps > 0.0 && bps <= 200.0) {
+                            if (bps != null && bps > 0.0) {
                                 // MuseScore stores <tempo> in quarter-note beats per second
                                 val rawBpm = bps * 60.0
                                 val cleanBpm = round(rawBpm * 100.0) / 100.0
-                                if (cleanBpm.isFinite() && cleanBpm > 0.0) {
-                                    measureTempoPoints.removeAll { kotlin.math.abs(it.beatOffset - beatCursor) < 1e-6 }
-                                    measureTempoPoints.add(TempoPoint(beatCursor, cleanBpm))
+                                if (cleanBpm.isFinite() && cleanBpm in ScoreIoSecurity.MIN_TEMPO_BPM..ScoreIoSecurity.MAX_TEMPO_BPM) {
+                                    val validCursor = ScoreIoSecurity.requireValidBeat(beatCursor, "tempo beatCursor")
+                                    measureTempoPoints.removeAll { kotlin.math.abs(it.beatOffset - validCursor) < 1e-6 }
+                                    measureTempoPoints.add(TempoPoint(validCursor, cleanBpm))
                                 }
                             }
                         }
@@ -443,7 +453,10 @@ internal object MuseScoreParser {
                         "location" -> {
                             val delta = parseFractionToBeats(ScoreIoSecurity.firstChildText(child, "fractions"))
                             if (delta != null) {
-                                beatCursor = (beatCursor + delta).coerceAtLeast(0.0)
+                                beatCursor = ScoreIoSecurity.requireValidBeat(
+                                    (beatCursor + delta).coerceAtLeast(0.0),
+                                    "beatCursor"
+                                )
                             }
                         }
 
@@ -454,7 +467,7 @@ internal object MuseScoreParser {
                                     measureBeats = explicitLenBeats ?: currentTimeSig.beatsPerMeasure,
                                     tupletRatio = currentTupletMultiplier(tupletStack)
                                 )
-                                beatCursor += dur
+                                beatCursor = ScoreIoSecurity.requireValidBeat(beatCursor + dur, "beatCursor")
                             }
                         }
 
@@ -465,7 +478,7 @@ internal object MuseScoreParser {
                                     measureBeats = explicitLenBeats ?: currentTimeSig.beatsPerMeasure,
                                     tupletRatio = currentTupletMultiplier(tupletStack)
                                 )
-                                beatCursor += dur
+                                beatCursor = ScoreIoSecurity.requireValidBeat(beatCursor + dur, "beatCursor")
                             }
                         }
                     }
@@ -491,7 +504,10 @@ internal object MuseScoreParser {
             }
 
             val measureStartTempo = effectiveTempoPoints.first().bpm
-            val measureBeats = explicitLenBeats ?: currentTimeSig.beatsPerMeasure
+            val measureBeats = ScoreIoSecurity.requireValidBeat(
+                (explicitLenBeats ?: currentTimeSig.beatsPerMeasure).coerceAtLeast(0.0),
+                "measureBeats"
+            )
             val model = MeasureTimingModel(
                 number = measureNumber,
                 startSec = cumulativeSec,
@@ -503,9 +519,15 @@ internal object MuseScoreParser {
                 rehearsalMark = rehearsalMark,
                 tempoPoints = effectiveTempoPoints
             )
-            val exactDurationSec = model.beatToSecOffset(measureBeats).coerceAtLeast(1e-4)
+            val exactDurationSec = ScoreIoSecurity.requireValidTimeSec(
+                model.beatToSecOffset(measureBeats).coerceAtLeast(1e-4),
+                "measure durationSec"
+            )
             models.add(model.copy(durationSec = exactDurationSec))
-            cumulativeSec += exactDurationSec
+            cumulativeSec = ScoreIoSecurity.requireValidTimeSec(
+                cumulativeSec + exactDurationSec,
+                "cumulative score duration"
+            )
         }
 
         return models
@@ -552,7 +574,10 @@ internal object MuseScoreParser {
                         "location" -> {
                             val delta = parseFractionToBeats(ScoreIoSecurity.firstChildText(child, "fractions"))
                             if (delta != null) {
-                                beatCursor = (beatCursor + delta).coerceAtLeast(0.0)
+                                beatCursor = ScoreIoSecurity.requireValidBeat(
+                                    (beatCursor + delta).coerceAtLeast(0.0),
+                                    "beatCursor"
+                                )
                             }
                         }
 
@@ -562,7 +587,7 @@ internal object MuseScoreParser {
                                 measureBeats = tm.measureBeats,
                                 tupletRatio = currentTupletMultiplier(tupletStack)
                             )
-                            beatCursor += durBeats
+                            beatCursor = ScoreIoSecurity.requireValidBeat(beatCursor + durBeats, "beatCursor")
                         }
 
                         "Chord" -> {
@@ -583,10 +608,21 @@ internal object MuseScoreParser {
                                         .takeIf { it.isNotEmpty() }
                                 }
 
-                            val startOffsetSec = tm.beatToSecOffset(beatCursor)
-                            val endOffsetSec = tm.beatToSecOffset(beatCursor + durBeats)
-                            val noteStartSec = (tm.startSec + startOffsetSec).coerceAtLeast(0.0)
-                            val noteDurSec = if (isGrace) 0.0 else (endOffsetSec - startOffsetSec).coerceAtLeast(0.0)
+                            val validBeatCursor = ScoreIoSecurity.requireValidBeat(beatCursor, "note beatCursor")
+                            val startOffsetSec = tm.beatToSecOffset(validBeatCursor)
+                            val endOffsetSec = tm.beatToSecOffset(validBeatCursor + durBeats)
+                            val noteStartSec = ScoreIoSecurity.requireValidTimeSec(
+                                (tm.startSec + startOffsetSec).coerceAtLeast(0.0),
+                                "note startSec"
+                            )
+                            val noteDurSec = if (isGrace) {
+                                0.0
+                            } else {
+                                ScoreIoSecurity.requireValidTimeSec(
+                                    (endOffsetSec - startOffsetSec).coerceAtLeast(0.0),
+                                    "note durationSec"
+                                )
+                            }
 
                             for (noteEl in ScoreIoSecurity.childElementsByTag(child, "Note")) {
                                 val pitch = ScoreIoSecurity.firstChildText(noteEl, "pitch")?.toIntOrNull()
@@ -598,7 +634,7 @@ internal object MuseScoreParser {
                                     NoteEvent(
                                         partId = meta.id,
                                         measureNumber = tm.number,
-                                        beatInMeasure = beatCursor.coerceAtLeast(0.0),
+                                        beatInMeasure = validBeatCursor,
                                         startSec = noteStartSec,
                                         durationSec = noteDurSec,
                                         midiPitch = clampedPitch,
@@ -610,7 +646,7 @@ internal object MuseScoreParser {
                             }
 
                             if (!isGrace) {
-                                beatCursor += durBeats
+                                beatCursor = ScoreIoSecurity.requireValidBeat(validBeatCursor + durBeats, "beatCursor")
                             }
                         }
                     }
@@ -658,14 +694,21 @@ internal object MuseScoreParser {
     private fun parseTupletRatio(tupletEl: Element): Double {
         val normal = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(tupletEl, "normalNotes")) ?: 2.0
         val actual = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(tupletEl, "actualNotes")) ?: 3.0
-        val ratio = if (normal > 0.0 && actual > 0.0) normal / actual else 1.0
-        return if (ratio.isFinite() && ratio > 0.0) ratio else 1.0
+        if (normal <= 0.0 || actual <= 0.0) return 1.0
+        val ratio = normal / actual
+        if (!ratio.isFinite() || ratio !in ScoreIoSecurity.MIN_TUPLET_RATIO..ScoreIoSecurity.MAX_TUPLET_RATIO) {
+            throw ScoreParseException("MuseScore tuplet ratio out of supported bounds (${ScoreIoSecurity.MIN_TUPLET_RATIO}..${ScoreIoSecurity.MAX_TUPLET_RATIO}): $ratio")
+        }
+        return ratio
     }
 
     private fun currentTupletMultiplier(stack: ArrayDeque<Double>): Double {
         var mult = 1.0
         for (ratio in stack) {
             mult *= ratio
+            if (!mult.isFinite() || mult !in ScoreIoSecurity.MIN_TUPLET_RATIO..ScoreIoSecurity.MAX_TUPLET_RATIO) {
+                throw ScoreParseException("Nested MuseScore tuplet multiplier out of supported bounds: $mult")
+            }
         }
         return mult
     }
@@ -678,7 +721,7 @@ internal object MuseScoreParser {
         val durationType = ScoreIoSecurity.firstChildText(element, "durationType")?.lowercase() ?: "quarter"
         if (durationType == "measure") {
             val explicitDur = parseFractionToBeats(ScoreIoSecurity.firstChildText(element, "duration"))
-            return (explicitDur ?: measureBeats).coerceAtLeast(0.0)
+            return ScoreIoSecurity.requireValidBeat((explicitDur ?: measureBeats).coerceAtLeast(0.0), "durationBeats")
         }
         val baseBeats = when (durationType) {
             "long" -> 16.0
@@ -696,7 +739,7 @@ internal object MuseScoreParser {
         }
         val dots = ScoreIoSecurity.firstChildText(element, "dots")?.toIntOrNull()?.coerceIn(0, 4) ?: 0
         val dotMultiplier = if (dots == 0) 1.0 else (2.0 - 0.5.pow(dots))
-        return baseBeats * dotMultiplier * tupletRatio
+        return ScoreIoSecurity.requireValidBeat(baseBeats * dotMultiplier * tupletRatio, "durationBeats")
     }
 
     private fun parseFractionToBeats(raw: String?): Double? {
@@ -706,7 +749,11 @@ internal object MuseScoreParser {
         val num = ScoreIoSecurity.parseFiniteDouble(parts[0]) ?: return null
         val den = ScoreIoSecurity.parseFiniteDouble(parts[1]) ?: return null
         if (den == 0.0) return null
-        return (4.0 * num / den).takeIf { it.isFinite() }
+        val beats = 4.0 * num / den
+        if (!beats.isFinite() || kotlin.math.abs(beats) > ScoreIoSecurity.MAX_BEAT_VALUE) {
+            throw ScoreParseException("MuseScore fraction beats overflow: '$raw'")
+        }
+        return beats
     }
 
     private fun extractPlainText(node: Node?): String {

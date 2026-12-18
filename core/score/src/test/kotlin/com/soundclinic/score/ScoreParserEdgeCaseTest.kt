@@ -443,4 +443,146 @@ class ScoreParserEdgeCaseTest {
         }
         expectParseFailure { ScoreParser.parseMusicXml(manyEntriesZip, "too_many_entries.mxl") }
     }
+
+    @Test
+    fun `rejects internal DTD subset hidden behind quoted greater-than in DOCTYPE`() {
+        // Quoted '>' in PUBLIC identifier bypasses naive '<!DOCTYPE[^>]*[' regex; post-parse doctype check must block it.
+        val bypassedDtdXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE score-partwise PUBLIC "bypass>" "http://example.com/fake.dtd" [
+              <!ELEMENT dummy EMPTY>
+            ]>
+            <score-partwise version="4.0">
+              <part-list><score-part id="P1"><part-name>Lead</part-name></score-part></part-list>
+              <part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes></measure></part>
+            </score-partwise>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        expectParseFailure { ScoreParser.parseMusicXml(bypassedDtdXml, "quoted_gt_dtd.xml") }
+    }
+
+    @Test
+    fun `handles extreme finite numeric values in MusicXML without leaking IllegalArgumentException`() {
+        // 1. Subnormal 1e-310 tempo -> clean fallback to default 120 BPM (never divides by 1e-310 -> Infinity)
+        val tinyTempoXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <score-partwise version="4.0">
+              <part-list><score-part id="P1"><part-name>Lead</part-name></score-part></part-list>
+              <part id="P1">
+                <measure number="1">
+                  <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+                  <direction><sound tempo="1e-310"/></direction>
+                  <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>
+                </measure>
+              </part>
+            </score-partwise>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val tempoDoc = ScoreParser.parseMusicXml(tinyTempoXml, "tiny_tempo.xml")
+        assertEquals(120.0, tempoDoc.measures[0].tempoBpm, 1e-6)
+        assertTrue(tempoDoc.totalDurationSec.isFinite() && tempoDoc.totalDurationSec <= 86_400.0)
+
+        // 2. Extreme 1e308 duration -> ScoreParseException (never IllegalArgumentException)
+        val hugeDurationXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <score-partwise version="4.0">
+              <part-list><score-part id="P1"><part-name>Lead</part-name></score-part></part-list>
+              <part id="P1">
+                <measure number="1">
+                  <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+                  <note><pitch><step>C</step><octave>4</octave></pitch><duration>1e308</duration></note>
+                </measure>
+              </part>
+            </score-partwise>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        expectParseFailure { ScoreParser.parseMusicXml(hugeDurationXml, "huge_duration.xml") }
+
+        // 3. Extreme tiny divisions 1e-300 -> ScoreParseException
+        val tinyDivisionsXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <score-partwise version="4.0">
+              <part-list><score-part id="P1"><part-name>Lead</part-name></score-part></part-list>
+              <part id="P1">
+                <measure number="1">
+                  <attributes><divisions>1e-300</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+                  <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note>
+                </measure>
+              </part>
+            </score-partwise>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        expectParseFailure { ScoreParser.parseMusicXml(tinyDivisionsXml, "tiny_divisions.xml") }
+    }
+
+    @Test
+    fun `handles extreme finite tempo and nested 1e200 tuplets in MuseScore without IllegalArgumentException`() {
+        // 1. Subnormal 1e-310 tempo -> clean fallback to default 120 BPM
+        val tinyTempoMscx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <museScore version="4.70">
+              <Score>
+                <Part id="1"><Staff/><Instrument><longName>Lead</longName></Instrument></Part>
+                <Staff id="1">
+                  <Measure>
+                    <voice>
+                      <Tempo><tempo>1e-310</tempo></Tempo>
+                      <Chord><durationType>quarter</durationType><Note><pitch>60</pitch></Note></Chord>
+                    </voice>
+                  </Measure>
+                </Staff>
+              </Score>
+            </museScore>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val tempoDoc = ScoreParser.parseMuseScore(tinyTempoMscx, "tiny_tempo.mscx")
+        assertEquals(120.0, tempoDoc.measures[0].tempoBpm, 1e-6)
+        assertTrue(tempoDoc.totalDurationSec.isFinite() && tempoDoc.totalDurationSec <= 86_400.0)
+
+        // 2. Nested 1e200 tuplet -> ScoreParseException (never Infinity / IllegalArgumentException)
+        val nestedExtremeTupletMscx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <museScore version="4.70">
+              <Score>
+                <Part id="1"><Staff/><Instrument><longName>Lead</longName></Instrument></Part>
+                <Staff id="1">
+                  <Measure>
+                    <voice>
+                      <Tuplet><normalNotes>1e200</normalNotes><actualNotes>1</actualNotes></Tuplet>
+                      <Tuplet><normalNotes>1e200</normalNotes><actualNotes>1</actualNotes></Tuplet>
+                      <Chord><durationType>quarter</durationType><Note><pitch>60</pitch></Note></Chord>
+                      <endTuplet/>
+                      <endTuplet/>
+                    </voice>
+                  </Measure>
+                </Staff>
+              </Score>
+            </museScore>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        expectParseFailure { ScoreParser.parseMuseScore(nestedExtremeTupletMscx, "extreme_tuplet.mscx") }
+
+        // 3. Deeply nested individually-valid tuplets (10x * 10x * 10x = 1000x > 100.0 cap) -> ScoreParseException
+        val stackedValidTupletsMscx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <museScore version="4.70">
+              <Score>
+                <Part id="1"><Staff/><Instrument><longName>Lead</longName></Instrument></Part>
+                <Staff id="1">
+                  <Measure>
+                    <voice>
+                      <Tuplet><normalNotes>10</normalNotes><actualNotes>1</actualNotes></Tuplet>
+                      <Tuplet><normalNotes>10</normalNotes><actualNotes>1</actualNotes></Tuplet>
+                      <Tuplet><normalNotes>10</normalNotes><actualNotes>1</actualNotes></Tuplet>
+                      <Chord><durationType>quarter</durationType><Note><pitch>60</pitch></Note></Chord>
+                      <endTuplet/><endTuplet/><endTuplet/>
+                    </voice>
+                  </Measure>
+                </Staff>
+              </Score>
+            </museScore>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        expectParseFailure { ScoreParser.parseMuseScore(stackedValidTupletsMscx, "stacked_tuplets.mscx") }
+    }
 }

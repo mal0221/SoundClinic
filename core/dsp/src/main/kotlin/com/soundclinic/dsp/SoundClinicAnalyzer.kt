@@ -128,6 +128,7 @@ class SoundClinicAnalyzer {
                     messageJa = "解析を完了しました。"
                 )
             )
+            val emptyDiagnostics = score.measures.map { MeasureDiagnostic(measureNumber = it.number) }
             return AnalysisReport(
                 id = UUID.randomUUID().toString(),
                 mode = AnalysisMode.SCORE_GUIDED,
@@ -140,7 +141,7 @@ class SoundClinicAnalyzer {
                 expectedBpm = expectedBpm,
                 totalMeasures = score.measures.size,
                 issues = emptyList(),
-                measureDiagnostics = emptyList(),
+                measureDiagnostics = emptyDiagnostics,
                 alignmentCurve = emptyList(),
                 pageLayouts = score.pageLayouts,
                 warnings = warnings
@@ -726,6 +727,7 @@ class SoundClinicAnalyzer {
             var totalWeight = 0.0
 
             val frameSpreads = ArrayList<Double>()
+            var spreadActiveFrames = 0
 
             for (f in fStart..fEnd) {
                 if (salience.frameRms[f] < activeThresh) continue
@@ -738,6 +740,7 @@ class SoundClinicAnalyzer {
                 if (frameMax <= 1e-5f) continue
 
                 val peakThresh = 0.35f * frameMax
+                var frameHadSpread = false
                 for (b in 1 until (PitchSalienceExtractor.NUM_CENT_BINS - 1)) {
                     val v = salience.salience[base + b]
                     if (v >= peakThresh && v >= salience.salience[base + b - 1] && v >= salience.salience[base + b + 1]) {
@@ -749,8 +752,14 @@ class SoundClinicAnalyzer {
 
                         // Semitone-cluster tuning spread (2 * sigma_cents inside +-45c around peak)
                         val spread = measureClusterSpreadCents(salience.salience, base, b)
-                        if (spread != null) frameSpreads.add(spread)
+                        if (spread != null) {
+                            frameSpreads.add(spread)
+                            frameHadSpread = true
+                        }
                     }
+                }
+                if (frameHadSpread) {
+                    spreadActiveFrames++
                 }
             }
 
@@ -762,7 +771,7 @@ class SoundClinicAnalyzer {
             }
 
             // Require sustained unison spread across >= 6 active frames (~150ms)
-            if (frameSpreads.size >= 6) {
+            if (spreadActiveFrames >= 6 && frameSpreads.isNotEmpty()) {
                 val sortedSpreads = frameSpreads.sorted()
                 val medianSpread = sortedSpreads[sortedSpreads.size / 2]
                 if (medianSpread > UNISON_SPREAD_WARN_CENTS) {
@@ -963,20 +972,29 @@ class SoundClinicAnalyzer {
     }
 
     private fun isAudioSilent(samples: FloatArray): Boolean {
-        val step = (samples.size / 10000).coerceAtLeast(1)
-        var maxAbs = 0f
-        var i = 0
-        while (i < samples.size) {
-            val a = abs(samples[i])
-            if (a > maxAbs) maxAbs = a
-            if (maxAbs >= 1e-4f) return false
-            i += step
-        }
-        // Full scan fallback if downsampled scan missed a short sound burst
+        if (samples.isEmpty()) return true
+        var sum = 0.0
+        var count = 0
         for (s in samples) {
-            if (abs(s) >= 1e-4f) return false
+            if (s.isFinite()) {
+                sum += s.toDouble()
+                count++
+            }
         }
-        return true
+        if (count == 0) return true
+        val mean = sum / count.toDouble()
+
+        var sumSq = 0.0
+        var maxAbsAc = 0.0
+        for (s in samples) {
+            if (!s.isFinite()) continue
+            val ac = s.toDouble() - mean
+            val absAc = abs(ac)
+            if (absAc > maxAbsAc) maxAbsAc = absAc
+            sumSq += ac * ac
+        }
+        val acRms = sqrt(sumSq / count.toDouble())
+        return maxAbsAc < 1e-4 || (acRms < 1e-5 && maxAbsAc < 1e-3)
     }
 
     private fun elapsedMs(startNs: Long): Long =

@@ -26,6 +26,15 @@ import javax.xml.parsers.DocumentBuilderFactory
 internal object ScoreIoSecurity {
     const val MAX_UNCOMPRESSED_ENTRY_BYTES: Long = 32L * 1024L * 1024L
     const val MAX_ZIP_ENTRIES: Int = 1024
+    const val MIN_TEMPO_BPM: Double = 1.0
+    const val MAX_TEMPO_BPM: Double = 1000.0
+    const val MIN_DIVISIONS: Double = 1e-6
+    const val MAX_DIVISIONS: Double = 1e9
+    const val MIN_TUPLET_RATIO: Double = 0.01
+    const val MAX_TUPLET_RATIO: Double = 100.0
+    const val MAX_SCORE_DURATION_SEC: Double = 86_400.0
+    const val MAX_BEAT_VALUE: Double = 1_000_000.0
+    const val MAX_LAYOUT_TENTHS: Double = 1e7
     private const val MAX_TOTAL_EXTRACTED_BYTES: Long = 64L * 1024L * 1024L
     private const val BUFFER_SIZE = 8192
 
@@ -37,6 +46,20 @@ internal object ScoreIoSecurity {
 
     fun parseFiniteDouble(raw: String?): Double? =
         raw?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+
+    fun requireValidTimeSec(value: Double, label: String): Double {
+        if (!value.isFinite() || value < 0.0 || value > MAX_SCORE_DURATION_SEC) {
+            throw ScoreParseException("Score $label out of supported range (0..$MAX_SCORE_DURATION_SEC s): $value")
+        }
+        return value
+    }
+
+    fun requireValidBeat(value: Double, label: String): Double {
+        if (!value.isFinite() || value < 0.0 || value > MAX_BEAT_VALUE) {
+            throw ScoreParseException("Score $label out of supported beat range: $value")
+        }
+        return value
+    }
 
     fun isZipMagic(bytes: ByteArray): Boolean =
         bytes.size >= 4 &&
@@ -180,6 +203,9 @@ internal object ScoreIoSecurity {
             builder.setErrorHandler(null)
 
             val doc = builder.parse(ByteArrayInputStream(xmlBytes))
+            if (!doc.doctype?.internalSubset.isNullOrBlank() || (doc.doctype?.entities?.length ?: 0) > 0) {
+                throw ScoreParseException("XML internal DTD subset is not permitted.")
+            }
             doc.documentElement?.normalize()
             return doc
         } catch (e: ScoreParseException) {

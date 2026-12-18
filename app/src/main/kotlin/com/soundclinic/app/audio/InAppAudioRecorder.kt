@@ -339,15 +339,17 @@ class InAppAudioRecorder(
                 }
             }
 
-            // Finalize WAV RIFF header with actual PCM payload length.
-            WavCodec.writeWavHeader(
-                out = raf,
-                sampleRate = sampleRate,
-                channels = 1,
-                bitsPerSample = 16,
-                dataSizeBytes = totalDataBytes
-            )
-            runCatching { raf.fd.sync() }
+            if (totalDataBytes > 0L) {
+                // Finalize WAV RIFF header with actual PCM payload length.
+                WavCodec.writeWavHeader(
+                    out = raf,
+                    sampleRate = sampleRate,
+                    channels = 1,
+                    bitsPerSample = 16,
+                    dataSizeBytes = totalDataBytes
+                )
+                runCatching { raf.fd.sync() }
+            }
         } catch (e: CancellationException) {
             // Re-throw structured cancellation after finally cleanup.
             throw e
@@ -374,6 +376,9 @@ class InAppAudioRecorder(
         } finally {
             keepRecording.set(false)
             runCatching { raf?.close() }
+            if (totalDataBytes == 0L && outputFile.exists()) {
+                runCatching { outputFile.delete() }
+            }
             activeAudioRecord.compareAndSet(audioRecord, null)
             stopAudioRecordSafely(audioRecord)
             runCatching { audioRecord.release() }

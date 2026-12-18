@@ -136,8 +136,9 @@ class PercussiveOnsetDetector {
         hasPrev: Boolean
     ): Float {
         for (k in minBin..maxBin) {
-            val blended = (0.5f * rawMag[k] + 0.5f * percMag[k]) * scale
-            currLogMag[k] = ln(1.0f + 10.0f * blended)
+            val blended = (0.5 * rawMag[k].toDouble() + 0.5 * percMag[k].toDouble()) * scale.toDouble()
+            val logVal = if (blended.isFinite() && blended >= 0.0) ln(1.0 + 10.0 * blended).toFloat() else 0f
+            currLogMag[k] = if (logVal.isFinite()) logVal else 0f
         }
         if (!hasPrev) return 0f
 
@@ -258,7 +259,7 @@ class PercussiveOnsetDetector {
         if (maxVal <= MIN_ABS_PEAK) return DoubleArray(0)
         mean /= tLen.toDouble()
 
-        val clampedHint = bpmHint?.coerceIn(40.0, 240.0)
+        val clampedHint = bpmHint?.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(40.0, 240.0)
         val centerBpm = clampedHint ?: 110.0
         val sigmaOct = if (clampedHint != null) 0.25 else 0.90
 
