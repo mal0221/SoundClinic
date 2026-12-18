@@ -45,11 +45,13 @@ import com.soundclinic.app.ui.theme.tabular
 import com.soundclinic.model.AnalysisReport
 import com.soundclinic.model.MeasureDiagnostic
 import com.soundclinic.model.ScoreDocument
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * Swiss International Typographic Style Analytics Dashboard (`推移` tab):
+ * - 00 優先練習箇所 Top 5 (Priority Practice Plan)
  * - 01 ピッチドリフト推移 (`cents` vs 小節)
  * - 02 テンポ安定度推移 (`BPM` vs 小節)
  * - 03 パート別診断サマリー (score-ordered part health bars)
@@ -84,6 +86,13 @@ fun AnalyticsChartsView(
     val healthScore = remember(report) {
         RehearsalScoreCalculator.compute(report)
     }
+    val hotspots = remember(report, scoreDocument) {
+        SectionHotspotRanker.rankTopHotspots(
+            report = report,
+            score = scoreDocument,
+            maxCount = 5
+        )
+    }
 
     val measureRange = remember(diagnostics, report, scoreDocument) {
         val fromDiagMin = diagnostics.firstOrNull()?.measureNumber
@@ -106,6 +115,14 @@ fun AnalyticsChartsView(
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // 00 Priority Practice Plan Top 5
+        if (hotspots.isNotEmpty()) {
+            PriorityHotspotsCard(
+                hotspots = hotspots,
+                onSelectMeasure = onJumpToMeasure
+            )
+        }
+
         // 01 Pitch Drift Curve
         PitchDriftChartCard(
             diagnostics = diagnostics,
@@ -139,6 +156,119 @@ fun AnalyticsChartsView(
         RehearsalHealthIndexCard(score = healthScore)
 
         Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun PriorityHotspotsCard(
+    hotspots: List<SectionHotspot>,
+    onSelectMeasure: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AnalyticsSectionHeader(
+            indexLabel = "00",
+            titleJa = "優先練習箇所 Top 5",
+            subtitleJa = "重要度・密度順のリハーサル重点区間 / タップで先頭小節へ移動",
+            trailingMetric = "${hotspots.size}区間"
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SwissColors.Ink)
+                .background(SwissColors.White)
+        ) {
+            hotspots.forEachIndexed { index, hotspot ->
+                if (index > 0) {
+                    SwissHairlineDivider()
+                }
+                val isTopRank = hotspot.rank == 1
+                val rankText = String.format(Locale.US, "%02d", hotspot.rank)
+                val measureRangeText = if (hotspot.startMeasure == hotspot.endMeasure) {
+                    ClinicFormatters.formatMeasureIndex(hotspot.startMeasure)
+                } else {
+                    "${ClinicFormatters.formatMeasureIndex(hotspot.startMeasure)}–${ClinicFormatters.formatMeasureIndex(hotspot.endMeasure)}"
+                }
+                val showSeparateRange = hotspot.sectionLabel != measureRangeText
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (isTopRank) SwissColors.SwissRedTint else SwissColors.White)
+                        .clickable { onSelectMeasure(hotspot.startMeasure) }
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = rankText,
+                        style = MaterialTheme.typography.headlineSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                        color = if (isTopRank) SwissColors.SwissRed else SwissColors.Ink,
+                        maxLines = 1
+                    )
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .border(
+                                        1.dp,
+                                        if (isTopRank) SwissColors.SwissRed else SwissColors.Ink
+                                    )
+                                    .background(if (isTopRank) SwissColors.SwissRed else SwissColors.NeutralSurface)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = hotspot.sectionLabel,
+                                    style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                                    color = if (isTopRank) SwissColors.White else SwissColors.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (showSeparateRange) {
+                                Text(
+                                    text = measureRangeText,
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    color = SwissColors.InkSecondary,
+                                    maxLines = 1
+                                )
+                            }
+
+                            Text(
+                                text = "和声${hotspot.harmonyCount} / リズム${hotspot.rhythmCount}",
+                                style = MaterialTheme.typography.labelSmall.tabular().copy(
+                                    fontWeight = if (hotspot.criticalCount > 0) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = if (hotspot.criticalCount > 0) SwissColors.SwissRed else SwissColors.InkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Text(
+                            text = hotspot.primaryCauseJa,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = SwissColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    ChevronRightIcon(
+                        color = if (isTopRank) SwissColors.SwissRed else SwissColors.InkMuted,
+                        size = 12.dp
+                    )
+                }
+            }
+        }
     }
 }
 

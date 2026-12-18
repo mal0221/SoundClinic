@@ -1,6 +1,7 @@
 package com.soundclinic.app.ui
 
 import com.soundclinic.app.ui.components.PdfOverlayGeometry
+import com.soundclinic.app.ui.components.PdfViewportTransform
 import com.soundclinic.app.ui.components.PixelRect
 import com.soundclinic.app.ui.components.RehearsalSectionTarget
 import com.soundclinic.app.ui.components.ScoreCanvasGeometry
@@ -457,5 +458,147 @@ class FeedbackFilterAndGeometryTest {
         )
         assertNull(PdfOverlayGeometry.hitTestBox(listOf(box), 0f, 0f, zeroRect))
         assertNull(PdfOverlayGeometry.hitTestBox(listOf(box), Float.NaN, 10f, nanRect))
+    }
+
+    @Test
+    fun pdfOverlayGeometry_clampPanAndApplyTransform_scaleAndClampAccurately() {
+        // Portrait A4-like bitmap (800x1000) inside wide container (1000x500):
+        // baseRect = [300..700, 0..500], width = 400, height = 500
+        val baseRect = PdfOverlayGeometry.computeImageDisplayRect(
+            containerWidth = 1000f,
+            containerHeight = 500f,
+            bitmapWidth = 800,
+            bitmapHeight = 1000
+        )
+
+        // At 1.0x zoom (or below 1.0x), pan resets strictly to (0, 0) and rect is identity
+        val t1 = PdfOverlayGeometry.clampPan(1000f, 500f, baseRect, zoom = 0.5f, panX = 120f, panY = -80f)
+        assertEquals(PdfViewportTransform(zoom = 1.0f, panX = 0f, panY = 0f), t1)
+        val rect1 = PdfOverlayGeometry.applyTransform(baseRect, 1000f, 500f, t1)
+        assertEquals(baseRect, rect1)
+
+        // At 2.0x zoom: scaledWidth = 800 <= 1000 (maxPanX = 0), scaledHeight = 1000 > 500 (maxPanY = 250)
+        val t2 = PdfOverlayGeometry.clampPan(1000f, 500f, baseRect, zoom = 2.0f, panX = 150f, panY = 400f)
+        assertEquals(2.0f, t2.zoom, 1e-4f)
+        assertEquals(0f, t2.panX, 1e-4f)
+        assertEquals(250f, t2.panY, 1e-4f)
+        val rect2 = PdfOverlayGeometry.applyTransform(baseRect, 1000f, 500f, t2)
+        // Center (500, 250), scaled half-size (400, 500), pan (0, +250) => [100..900, 0..1000]
+        assertEquals(100f, rect2.left, 0.01f)
+        assertEquals(0f, rect2.top, 0.01f)
+        assertEquals(900f, rect2.right, 0.01f)
+        assertEquals(1000f, rect2.bottom, 0.01f)
+
+        // At 3.0x zoom (clamped from 5.0x): scaledWidth = 1200 (maxPanX = 100), scaledHeight = 1500 (maxPanY = 500)
+        val t3 = PdfOverlayGeometry.clampPan(1000f, 500f, baseRect, zoom = 5.0f, panX = -500f, panY = -800f)
+        assertEquals(3.0f, t3.zoom, 1e-4f)
+        assertEquals(-100f, t3.panX, 1e-4f)
+        assertEquals(-500f, t3.panY, 1e-4f)
+        val rect3 = PdfOverlayGeometry.applyTransform(baseRect, 1000f, 500f, t3)
+        // Center (500, 250), scaled half-size (600, 750), pan (-100, -500) => [-200..1000, -1000..500]
+        assertEquals(-200f, rect3.left, 0.01f)
+        assertEquals(-1000f, rect3.top, 0.01f)
+        assertEquals(1000f, rect3.right, 0.01f)
+        assertEquals(500f, rect3.bottom, 0.01f)
+
+        // Zoom step progression
+        assertEquals(1.5f, PdfOverlayGeometry.nextZoomIn(1.0f), 1e-4f)
+        assertEquals(2.0f, PdfOverlayGeometry.nextZoomIn(1.73f), 1e-4f)
+        assertEquals(3.0f, PdfOverlayGeometry.nextZoomIn(3.0f), 1e-4f)
+        assertEquals(1.5f, PdfOverlayGeometry.nextZoomOut(1.73f), 1e-4f)
+        assertEquals(1.0f, PdfOverlayGeometry.nextZoomOut(1.0f), 1e-4f)
+    }
+
+    @Test
+    fun pdfOverlayGeometry_hitTestsZoomedAndPannedMeasureBoxAccurately() {
+        // Square bitmap (1000x1000) in square container (400x400): baseRect = [0..400, 0..400]
+        val baseRect = PdfOverlayGeometry.computeImageDisplayRect(400f, 400f, 1000, 1000)
+        val box1 = MeasureLayoutBox(
+            measureNumber = 12,
+            pageIndex = 0,
+            systemIndex = 0,
+            leftNorm = 0.10f,
+            topNorm = 0.10f,
+            rightNorm = 0.30f,
+            bottomNorm = 0.25f
+        )
+        val box2 = MeasureLayoutBox(
+            measureNumber = 13,
+            pageIndex = 0,
+            systemIndex = 0,
+            leftNorm = 0.30f,
+            topNorm = 0.10f,
+            rightNorm = 0.50f,
+            bottomNorm = 0.25f
+        )
+
+        // Zoom 2.5x: scaled size = 1000x1000, maxPan = 300px on both axes.
+        // Pan (+200, +150): transformed rect = [200 - 500 + 200 .. 200 + 500 + 200] = [-100..900] in X,
+        // and [200 - 500 + 150 .. 200 + 500 + 150] = [-150..850] in Y.
+        val transform = PdfOverlayGeometry.clampPan(
+            containerWidth = 400f,
+            containerHeight = 400f,
+            baseImageRect = baseRect,
+            zoom = 2.5f,
+            panX = 200f,
+            panY = 150f
+        )
+        val transformedRect = PdfOverlayGeometry.applyTransform(baseRect, 400f, 400f, transform)
+        assertEquals(-100f, transformedRect.left, 0.01f)
+        assertEquals(-150f, transformedRect.top, 0.01f)
+        assertEquals(900f, transformedRect.right, 0.01f)
+        assertEquals(850f, transformedRect.bottom, 0.01f)
+
+        // box1 mapped into transformedRect: X in [0..200], Y in [-50..100]
+        // box2 mapped into transformedRect: X in [200..400], Y in [-50..100]
+        val hit1 = PdfOverlayGeometry.hitTestBox(listOf(box1, box2), 100f, 50f, transformedRect)
+        assertEquals(12, hit1?.measureNumber)
+
+        val hit2 = PdfOverlayGeometry.hitTestBox(listOf(box1, box2), 300f, 50f, transformedRect)
+        assertEquals(13, hit2?.measureNumber)
+
+        // Tap below both transformed boxes misses
+        assertNull(PdfOverlayGeometry.hitTestBox(listOf(box1, box2), 100f, 160f, transformedRect))
+    }
+
+    @Test
+    fun pdfOverlayGeometry_handlesNonFiniteTransformInputsSafely() {
+        val baseRect = PdfOverlayGeometry.computeImageDisplayRect(400f, 400f, 1000, 1000)
+
+        val clampedNan = PdfOverlayGeometry.clampPan(
+            containerWidth = 400f,
+            containerHeight = 400f,
+            baseImageRect = baseRect,
+            zoom = Float.NaN,
+            panX = Float.POSITIVE_INFINITY,
+            panY = Float.NEGATIVE_INFINITY
+        )
+        assertEquals(PdfViewportTransform(zoom = 1.0f, panX = 0f, panY = 0f), clampedNan)
+
+        val clampedNanPan = PdfOverlayGeometry.clampPan(
+            containerWidth = 400f,
+            containerHeight = 400f,
+            baseImageRect = baseRect,
+            zoom = 2.0f,
+            panX = Float.NaN,
+            panY = Float.NaN
+        )
+        assertEquals(PdfViewportTransform(zoom = 2.0f, panX = 0f, panY = 0f), clampedNanPan)
+
+        val transformed = PdfOverlayGeometry.applyTransform(
+            baseRect = baseRect,
+            containerWidth = 400f,
+            containerHeight = 400f,
+            transform = PdfViewportTransform(Float.NaN, Float.NaN, Float.POSITIVE_INFINITY)
+        )
+        assertEquals(baseRect, transformed)
+
+        val zeroTransformed = PdfOverlayGeometry.applyTransform(
+            baseRect = baseRect,
+            containerWidth = Float.NaN,
+            containerHeight = 400f,
+            transform = PdfViewportTransform(2.0f, 10f, 10f)
+        )
+        assertEquals(PixelRect(0f, 0f, 0f, 0f), zeroTransformed)
     }
 }
