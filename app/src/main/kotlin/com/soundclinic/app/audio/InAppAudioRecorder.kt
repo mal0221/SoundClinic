@@ -8,12 +8,14 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -21,6 +23,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,9 +62,10 @@ class InAppAudioRecorder(
     private val stateMutex = Mutex()
     private val isReleased = AtomicBoolean(false)
     private val keepRecording = AtomicBoolean(false)
+    private val recordedDataBytes = AtomicLong(0L)
     private val activeAudioRecord = AtomicReference<AudioRecord?>(null)
+    private val recordingJob = AtomicReference<Job?>(null)
 
-    private var recordingJob: Job? = null
     private var activeOutputFile: File? = null
 
     private val _state = MutableStateFlow(RecorderState())
@@ -81,7 +85,7 @@ class InAppAudioRecorder(
                 )
                 return
             }
-            if (recordingJob?.isActive == true) {
+            if (recordingJob.get()?.isActive == true) {
                 return
             }
 
@@ -117,8 +121,16 @@ class InAppAudioRecorder(
                 return
             }
 
+            // Re-check release flag after AudioRecord allocation so an interleaved release()
+            // never leaks the native AudioRecord.
+            if (isReleased.get()) {
+                runCatching { setup.audioRecord.release() }
+                return
+            }
+
             val targetFile = File(outputDir, "soundclinic_rec_${System.currentTimeMillis()}.wav")
             activeOutputFile = targetFile
+            recordedDataBytes.set(0L)
             activeAudioRecord.set(setup.audioRecord)
             keepRecording.set(true)
 
@@ -131,7 +143,11 @@ class InAppAudioRecorder(
                 errorMessage = null
             )
 
-            recordingJob = scope.launch {
+            // Single-owner handoff for AudioRecord.release(): either recordLoop's finally block
+            // releases it once entered, or invokeOnCompletion releases it if cancelled before start.
+            val loopEntered = AtomicBoolean(false)
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                if (!loopEntered.compareAndSet(false, true)) return@launch
                 recordLoop(
                     audioRecord = setup.audioRecord,
                     sampleRate = setup.sampleRate,
@@ -139,25 +155,59 @@ class InAppAudioRecorder(
                     outputFile = targetFile
                 )
             }
+            job.invokeOnCompletion {
+                if (loopEntered.compareAndSet(false, true)) {
+                    activeAudioRecord.compareAndSet(setup.audioRecord, null)
+                    stopAudioRecordSafely(setup.audioRecord)
+                    runCatching { setup.audioRecord.release() }
+                }
+            }
+            recordingJob.set(job)
+
+            if (isReleased.get()) {
+                keepRecording.set(false)
+                recordingJob.compareAndSet(job, null)
+                job.cancel()
+                activeOutputFile = null
+                _state.update { it.copy(isRecording = false) }
+                return
+            }
+            job.start()
         }
     }
 
     /**
      * Stops the active recording, finalizes the WAV RIFF header, and returns the completed file.
-     * Returns `null` if no recording was active or if finalization failed.
+     * Returns `null` if no recording was active, no PCM audio was captured, or finalization failed.
      */
     suspend fun stop(): File? = stateMutex.withLock {
-        val job = recordingJob ?: return@withLock _state.value.outputFile
+        val job = recordingJob.get() ?: return@withLock _state.value.outputFile
         keepRecording.set(false)
         stopAudioRecordSafely(activeAudioRecord.get())
         job.join()
-        recordingJob = null
-        val completed = activeOutputFile?.takeIf { it.exists() && it.length() >= WavCodec.WAV_HEADER_SIZE }
+        recordingJob.compareAndSet(job, null)
+        val candidateFile = activeOutputFile
         activeOutputFile = null
-        _state.value = _state.value.copy(
-            isRecording = false,
-            outputFile = completed
-        )
+        val hasAudio = recordedDataBytes.get() > 0L
+        val completed = if (
+            hasAudio &&
+            candidateFile != null &&
+            candidateFile.exists() &&
+            candidateFile.length() > WavCodec.WAV_HEADER_SIZE
+        ) {
+            candidateFile
+        } else {
+            if (candidateFile != null && candidateFile.exists()) {
+                runCatching { candidateFile.delete() }
+            }
+            null
+        }
+        _state.update {
+            it.copy(
+                isRecording = false,
+                outputFile = completed
+            )
+        }
         completed
     }
 
@@ -165,13 +215,16 @@ class InAppAudioRecorder(
      * Aborts the active recording and deletes any partial output WAV file.
      */
     suspend fun cancel() = stateMutex.withLock {
-        val job = recordingJob
+        val job = recordingJob.get()
         val partialFile = activeOutputFile
         keepRecording.set(false)
         stopAudioRecordSafely(activeAudioRecord.get())
         job?.join()
-        recordingJob = null
+        if (job != null) {
+            recordingJob.compareAndSet(job, null)
+        }
         activeOutputFile = null
+        recordedDataBytes.set(0L)
         if (partialFile != null && partialFile.exists()) {
             runCatching { partialFile.delete() }
         }
@@ -179,21 +232,19 @@ class InAppAudioRecorder(
     }
 
     /**
-     * Releases all native [AudioRecord] and coroutine resources. Non-blocking so it can be called
-     * safely from `ViewModel.onCleared()`.
+     * Releases all coroutine resources and signals any active [AudioRecord] to stop cleanly.
+     * Native `AudioRecord.release()` remains single-owned by `recordLoop`'s `finally` block
+     * (or completion handler if never started) so it never races with a blocking `read()`.
      */
     fun release() {
         if (!isReleased.compareAndSet(false, true)) return
         keepRecording.set(false)
-        val record = activeAudioRecord.getAndSet(null)
-        stopAudioRecordSafely(record)
-        runCatching { record?.release() }
-        recordingJob?.cancel()
-        recordingJob = null
+        stopAudioRecordSafely(activeAudioRecord.get())
+        recordingJob.getAndSet(null)?.cancel()
         if (ownsScope) {
             scope.cancel()
         }
-        _state.value = _state.value.copy(isRecording = false)
+        _state.update { it.copy(isRecording = false) }
     }
 
     private fun recordLoop(
@@ -247,8 +298,10 @@ class InAppAudioRecorder(
                         val absNorm = abs(norm).toFloat()
                         if (absNorm > windowPeak) windowPeak = absNorm
                     }
+                    val bytesWritten = readCount.toLong() * 2L
                     raf.write(byteBuffer, 0, readCount * 2)
-                    totalDataBytes += readCount.toLong() * 2L
+                    totalDataBytes += bytesWritten
+                    recordedDataBytes.addAndGet(bytesWritten)
                     totalSamples += readCount.toLong()
                     samplesSinceEmit += readCount.toLong()
                     windowSampleCount += readCount
@@ -300,10 +353,12 @@ class InAppAudioRecorder(
             throw e
         } catch (e: Exception) {
             if (keepRecording.get()) {
-                _state.value = _state.value.copy(
-                    isRecording = false,
-                    errorMessage = e.message ?: "Recording failed (${e.javaClass.simpleName})"
-                )
+                _state.update {
+                    it.copy(
+                        isRecording = false,
+                        errorMessage = e.message ?: "Recording failed (${e.javaClass.simpleName})"
+                    )
+                }
             }
             if (raf != null && totalDataBytes > 0L) {
                 runCatching {

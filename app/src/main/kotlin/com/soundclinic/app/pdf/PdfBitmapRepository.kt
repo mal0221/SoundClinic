@@ -7,10 +7,13 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import java.io.Closeable
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -174,12 +177,26 @@ class PdfBitmapRepository(
 
     /**
      * Closes the active [PdfRenderer] and [ParcelFileDescriptor] and clears cached bitmaps.
+     * Runs under [NonCancellable] so native handles are never leaked when invoked from a
+     * cancelling coroutine's `finally` block.
      */
-    suspend fun close() = withContext(Dispatchers.IO) {
+    suspend fun close() = withContext(NonCancellable + Dispatchers.IO) {
         mutex.withLock {
             closeLocked()
         }
     }
+
+    /**
+     * Non-suspending cleanup helper suitable for `ViewModel.onCleared()`.
+     */
+    fun closeBlocking() {
+        runBlocking(Dispatchers.IO) {
+            close()
+        }
+    }
+
+    /** Returns a [Closeable] view that delegates to [closeBlocking]. */
+    fun asCloseable(): Closeable = Closeable { closeBlocking() }
 
     private fun openFromDescriptorLocked(pfd: ParcelFileDescriptor): Int {
         return try {

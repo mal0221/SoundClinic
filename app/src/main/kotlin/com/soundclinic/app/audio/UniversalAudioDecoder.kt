@@ -17,6 +17,7 @@ import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -55,11 +56,15 @@ class UniversalAudioDecoder {
             hasWavHeaderFromUri(context, uri)
 
         if (shouldTryWavFastPath) {
-            val wavResult = runCatching {
+            val wavResult = try {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     decodeWavStream(stream, displayName, maxDurationSec)
                 }
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             if (wavResult != null) {
                 return@withContext wavResult
             }
@@ -96,11 +101,15 @@ class UniversalAudioDecoder {
             hasWavHeaderFromFile(file)
 
         if (shouldTryWavFastPath && file.length() <= MAX_WAV_FAST_PATH_BYTES) {
-            val wavResult = runCatching {
+            val wavResult = try {
                 FileInputStream(file).use { stream ->
                     decodeWavStream(stream, normalizedName, maxDurationSec)
                 }
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             if (wavResult != null) {
                 return@withContext wavResult
             }
@@ -200,7 +209,7 @@ class UniversalAudioDecoder {
         fileName: String,
         maxDurationSec: Double
     ): DecodedPcm {
-        val extractor = MediaExtractor()
+        var extractor: MediaExtractor? = null
         var afd = runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r") }.getOrNull()
         var pfd = if (afd == null) {
             context.contentResolver.openFileDescriptor(uri, "r")
@@ -208,24 +217,26 @@ class UniversalAudioDecoder {
             null
         }
         try {
+            val mediaExtractor = MediaExtractor()
+            extractor = mediaExtractor
             when {
                 afd != null -> {
                     if (afd.declaredLength >= 0L) {
-                        extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.declaredLength)
+                        mediaExtractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.declaredLength)
                     } else {
-                        extractor.setDataSource(afd.fileDescriptor)
+                        mediaExtractor.setDataSource(afd.fileDescriptor)
                     }
                 }
 
                 pfd != null -> {
-                    extractor.setDataSource(pfd.fileDescriptor)
+                    mediaExtractor.setDataSource(pfd.fileDescriptor)
                 }
 
                 else -> throw IllegalArgumentException("Unable to open audio URI: $uri")
             }
-            return decodeWithExtractor(extractor, fileName, maxDurationSec)
+            return decodeWithExtractor(mediaExtractor, fileName, maxDurationSec)
         } finally {
-            runCatching { extractor.release() }
+            runCatching { extractor?.release() }
             runCatching { afd?.close() }
             runCatching { pfd?.close() }
             afd = null
@@ -293,14 +304,16 @@ class UniversalAudioDecoder {
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            var emptyOutputSpins = 0
+            var consecutiveIdleSpins = 0
 
             while (!outputDone) {
                 coroutineContext.ensureActive()
+                var madeProgress = false
 
                 if (!inputDone) {
                     val inputIndex = codec.dequeueInputBuffer(CODEC_TIMEOUT_US)
                     if (inputIndex >= 0) {
+                        madeProgress = true
                         val inputBuffer = codec.getInputBuffer(inputIndex)
                         if (inputBuffer != null) {
                             val sampleSize = extractor.readSampleData(inputBuffer, 0)
@@ -346,20 +359,15 @@ class UniversalAudioDecoder {
                             actualPcmEncoding
                         )
                         maxSamples = computeMaxSamples(maxDurationSec, actualSampleRate)
-                        emptyOutputSpins = 0
+                        madeProgress = true
                     }
 
                     outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                        if (inputDone) {
-                            emptyOutputSpins++
-                            if (emptyOutputSpins >= MAX_EOS_TRY_AGAIN_SPINS) {
-                                outputDone = true
-                            }
-                        }
+                        // Handled below via consecutiveIdleSpins stall guard.
                     }
 
                     outputIndex >= 0 -> {
-                        emptyOutputSpins = 0
+                        madeProgress = true
                         try {
                             val outputBuffer = codec.getOutputBuffer(outputIndex)
                             if (outputBuffer != null && bufferInfo.size > 0) {
@@ -390,6 +398,21 @@ class UniversalAudioDecoder {
 
                     else -> {
                         // Ignore legacy status codes without referencing deprecated constants.
+                    }
+                }
+
+                if (madeProgress) {
+                    consecutiveIdleSpins = 0
+                } else {
+                    consecutiveIdleSpins++
+                    if (inputDone) {
+                        if (consecutiveIdleSpins >= MAX_EOS_TRY_AGAIN_SPINS) {
+                            outputDone = true
+                        }
+                    } else if (consecutiveIdleSpins >= MAX_ACTIVE_TRY_AGAIN_SPINS) {
+                        throw IllegalStateException(
+                            "MediaCodec stalled without progress while decoding '$fileName'"
+                        )
                     }
                 }
             }
@@ -556,6 +579,7 @@ class UniversalAudioDecoder {
         private const val MAX_WAV_FAST_PATH_BYTES: Long = 256L * 1024L * 1024L
         private const val CODEC_TIMEOUT_US: Long = 10_000L
         private const val MAX_EOS_TRY_AGAIN_SPINS: Int = 500
+        private const val MAX_ACTIVE_TRY_AGAIN_SPINS: Int = 1_000
         private const val ENCODING_PCM_24BIT_PACKED_COMPAT: Int = 21
         private const val ENCODING_PCM_32BIT_COMPAT: Int = 22
     }

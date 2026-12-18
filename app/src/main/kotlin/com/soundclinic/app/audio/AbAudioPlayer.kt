@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +16,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -48,13 +50,13 @@ class AbAudioPlayer(
     private val ownsScope: Boolean = externalScope == null
     private val scope: CoroutineScope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val playbackMutex = Mutex()
+    private val trackLock = Any()
     private val isReleased = AtomicBoolean(false)
     private val sessionCounter = AtomicLong(0L)
     private val targetMode = AtomicReference(PlaybackSource.RECORDING)
-    private val activeTrack = AtomicReference<AudioTrack?>(null)
+    private var activeTrack: AudioTrack? = null
 
-    @Volatile
-    private var playbackJob: Job? = null
+    private val playbackJob = AtomicReference<Job?>(null)
 
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -106,7 +108,7 @@ class AbAudioPlayer(
             segmentEndSec = endSec
         )
 
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             playbackMutex.withLock {
                 if (sessionCounter.get() != sessionId || isReleased.get()) return@withLock
                 streamSegmentLoop(
@@ -125,7 +127,13 @@ class AbAudioPlayer(
                 )
             }
         }
-        playbackJob = job
+        playbackJob.set(job)
+        if (isReleased.get() || sessionCounter.get() != sessionId) {
+            playbackJob.compareAndSet(job, null)
+            job.cancel()
+            return
+        }
+        job.start()
     }
 
     /**
@@ -134,17 +142,18 @@ class AbAudioPlayer(
      */
     fun switchMode(mode: PlaybackSource) {
         targetMode.set(mode)
-        _state.value = _state.value.copy(mode = mode)
+        _state.update { it.copy(mode = mode) }
     }
 
     /** Stops playback and releases the active [AudioTrack]. */
     fun stop() {
         stopInternal()
-        val current = _state.value
-        _state.value = current.copy(
-            isPlaying = false,
-            currentPositionSec = current.segmentStartSec
-        )
+        _state.update { current ->
+            current.copy(
+                isPlaying = false,
+                currentPositionSec = current.segmentStartSec
+            )
+        }
     }
 
     /** Stops playback and permanently releases this player's internal coroutine scope. */
@@ -154,14 +163,16 @@ class AbAudioPlayer(
         if (ownsScope) {
             scope.cancel()
         }
-        _state.value = _state.value.copy(isPlaying = false)
+        _state.update { it.copy(isPlaying = false) }
     }
 
     private fun stopInternal() {
-        val prevJob = playbackJob
-        playbackJob = null
+        sessionCounter.incrementAndGet()
+        val prevJob = playbackJob.getAndSet(null)
         prevJob?.cancel()
-        pauseAndFlushTrackSafely(activeTrack.get())
+        synchronized(trackLock) {
+            pauseAndFlushTrackLocked(activeTrack)
+        }
     }
 
     private fun CoroutineScope.streamSegmentLoop(
@@ -185,7 +196,9 @@ class AbAudioPlayer(
             AudioFormat.ENCODING_PCM_FLOAT
         )
         if (minBufferBytes <= 0) {
-            _state.value = _state.value.copy(isPlaying = false)
+            if (sessionCounter.get() == sessionId) {
+                _state.update { it.copy(isPlaying = false) }
+            }
             return
         }
 
@@ -210,28 +223,43 @@ class AbAudioPlayer(
 
         if (audioTrack.state != AudioTrack.STATE_INITIALIZED) {
             runCatching { audioTrack.release() }
-            _state.value = _state.value.copy(isPlaying = false)
+            if (sessionCounter.get() == sessionId) {
+                _state.update { it.copy(isPlaying = false) }
+            }
             return
         }
 
-        activeTrack.set(audioTrack)
+        val registered = synchronized(trackLock) {
+            if (sessionCounter.get() != sessionId || isReleased.get()) {
+                runCatching { audioTrack.release() }
+                false
+            } else {
+                activeTrack = audioTrack
+                true
+            }
+        }
+        if (!registered) return
 
         val mixBuffer = FloatArray(chunkFrames)
         val crossfadeStep = 1f / (outputRate * CROSSFADE_DURATION_SEC).coerceAtLeast(1f)
         val edgeFadeFrames = (outputRate * EDGE_FADE_DURATION_SEC).toInt().coerceAtMost(totalFrames / 4)
         var currentMix = if (initialMode == PlaybackSource.REFERENCE) 1f else 0f
         var frameOffset = 0
+        var completedNaturally = false
 
         try {
             audioTrack.play()
 
-            while (isActive && !isReleased.get()) {
+            while (isActive && !isReleased.get() && sessionCounter.get() == sessionId) {
                 val framesToRender = if (loop) {
                     chunkFrames
                 } else {
                     minOf(chunkFrames, totalFrames - frameOffset)
                 }
-                if (framesToRender <= 0) break
+                if (framesToRender <= 0) {
+                    completedNaturally = !loop
+                    break
+                }
 
                 val desiredMix = if (targetMode.get() == PlaybackSource.REFERENCE) 1f else 0f
 
@@ -259,7 +287,8 @@ class AbAudioPlayer(
                         mixed *= env
                     }
 
-                    mixBuffer[i] = mixed.coerceIn(-1f, 1f)
+                    val finiteMixed = if (mixed.isFinite()) mixed else 0f
+                    mixBuffer[i] = finiteMixed.coerceIn(-1f, 1f)
 
                     frameOffset++
                     if (frameOffset >= totalFrames) {
@@ -276,39 +305,58 @@ class AbAudioPlayer(
 
                 val currentPosSec = (startSec + frameOffset.toDouble() / outputRate.toDouble())
                     .coerceIn(startSec, endSec)
-                _state.value = PlaybackState(
-                    isPlaying = true,
-                    mode = targetMode.get(),
-                    currentPositionSec = currentPosSec,
-                    segmentStartSec = startSec,
-                    segmentEndSec = endSec
-                )
+                if (sessionCounter.get() == sessionId) {
+                    _state.update {
+                        it.copy(
+                            isPlaying = true,
+                            mode = targetMode.get(),
+                            currentPositionSec = currentPosSec,
+                            segmentStartSec = startSec,
+                            segmentEndSec = endSec
+                        )
+                    }
+                }
 
                 if (!loop && frameOffset >= totalFrames) {
+                    completedNaturally = true
                     break
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } finally {
-            activeTrack.compareAndSet(audioTrack, null)
-            pauseAndFlushTrackSafely(audioTrack)
-            runCatching { audioTrack.release() }
+            synchronized(trackLock) {
+                if (activeTrack === audioTrack) {
+                    activeTrack = null
+                }
+                if (completedNaturally && sessionCounter.get() == sessionId && !isReleased.get()) {
+                    // Drain the tail audio buffer cleanly on natural segment completion.
+                    stopTrackWithoutFlushLocked(audioTrack)
+                } else {
+                    pauseAndFlushTrackLocked(audioTrack)
+                }
+                runCatching { audioTrack.release() }
+            }
             if (sessionCounter.get() == sessionId) {
-                _state.value = _state.value.copy(isPlaying = false)
+                _state.update { it.copy(isPlaying = false) }
             }
         }
     }
 
     private fun sampleAtTime(samples: FloatArray, sampleRate: Int, timeSec: Double): Float {
-        if (samples.isEmpty() || timeSec < 0.0) return 0f
+        if (samples.isEmpty() || !timeSec.isFinite() || timeSec < 0.0) return 0f
         val exactIndex = timeSec * sampleRate.toDouble()
         val idx0 = exactIndex.toInt()
         if (idx0 < 0 || idx0 >= samples.size) return 0f
+        val raw0 = samples[idx0]
+        val v0 = if (raw0.isFinite()) raw0 else 0f
         val idx1 = idx0 + 1
-        if (idx1 >= samples.size) return samples[idx0]
+        if (idx1 >= samples.size) return v0
+        val raw1 = samples[idx1]
+        val v1 = if (raw1.isFinite()) raw1 else 0f
         val frac = (exactIndex - idx0.toDouble()).toFloat()
-        return samples[idx0] + (samples[idx1] - samples[idx0]) * frac
+        val interpolated = v0 + (v1 - v0) * frac
+        return if (interpolated.isFinite()) interpolated else 0f
     }
 
     private fun stepToward(current: Float, target: Float, step: Float): Float = when {
@@ -317,7 +365,7 @@ class AbAudioPlayer(
         else -> target
     }
 
-    private fun pauseAndFlushTrackSafely(track: AudioTrack?) {
+    private fun pauseAndFlushTrackLocked(track: AudioTrack?) {
         if (track == null) return
         runCatching {
             if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
@@ -325,6 +373,15 @@ class AbAudioPlayer(
             }
             track.flush()
             track.stop()
+        }
+    }
+
+    private fun stopTrackWithoutFlushLocked(track: AudioTrack?) {
+        if (track == null) return
+        runCatching {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.stop()
+            }
         }
     }
 
