@@ -191,8 +191,15 @@ class SoundClinicInstrumentedTest {
         waitForText("150%", timeoutMillis = 5_000L)
         composeRule.onNodeWithText("150%").assertIsDisplayed()
 
-        // 3. Analytics tab ("推移") including Priority Practice Plan Top 5 & Health Index
-        composeRule.onNodeWithText("推移").performClick()
+        // 3. Analytics tab ("総評") including Macro Overall Review, Priority Practice Plan Top 5 & Health Index
+        composeRule.onNodeWithText("総評").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodes(hasTestTag("macro_review_card"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithTag("macro_review_card").assertIsDisplayed()
+        composeRule.onNodeWithText("全体総評", substring = true).assertIsDisplayed()
         waitForText("優先練習箇所 Top 5", timeoutMillis = 5_000L)
         composeRule.onNodeWithText("優先練習箇所 Top 5").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("総合スコア").performScrollTo().assertIsDisplayed()

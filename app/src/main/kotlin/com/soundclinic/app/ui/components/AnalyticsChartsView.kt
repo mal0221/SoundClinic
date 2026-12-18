@@ -5,9 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -30,6 +32,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -50,12 +53,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Swiss International Typographic Style Analytics Dashboard (`推移` tab):
- * - 00 優先練習箇所 Top 5 (Priority Practice Plan)
- * - 01 ピッチドリフト推移 (`cents` vs 小節)
- * - 02 テンポ安定度推移 (`BPM` vs 小節)
- * - 03 パート別診断サマリー (score-ordered part health bars)
- * - 04 総合スコア (Rehearsal Health Index 0–100)
+ * Swiss International Typographic Style Analytics Dashboard (`総評` tab):
+ * - 00 全体総評（マクロ診断）(Macro Overall Review: Pitch, Rhythm, 3-Phase Breakdown, Strengths, Action Plan)
+ * - 01 優先練習箇所 Top 5 (Priority Practice Plan)
+ * - 02 ピッチドリフト推移 (`cents` vs 小節)
+ * - 03 テンポ安定度推移 (`BPM` vs 小節)
+ * - 04 パート別診断サマリー (score-ordered part health bars)
+ * - 05 総合スコア (Rehearsal Health Index 0–100)
  */
 @Composable
 fun AnalyticsChartsView(
@@ -76,6 +80,12 @@ fun AnalyticsChartsView(
                 if (mark != null) m.number to mark else null
             }
             .orEmpty()
+    }
+    val macroSummary = remember(report, scoreDocument) {
+        MacroFeedbackGenerator.generate(
+            report = report,
+            score = scoreDocument
+        )
     }
     val partRows = remember(report, scoreDocument) {
         PartHealthAggregator.buildRows(
@@ -115,7 +125,13 @@ fun AnalyticsChartsView(
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 00 Priority Practice Plan Top 5
+        // 00 Macro Overall Review
+        MacroOverallReviewSection(
+            summary = macroSummary,
+            onJumpToMeasure = onJumpToMeasure
+        )
+
+        // 01 Priority Practice Plan Top 5
         if (hotspots.isNotEmpty()) {
             PriorityHotspotsCard(
                 hotspots = hotspots,
@@ -123,7 +139,7 @@ fun AnalyticsChartsView(
             )
         }
 
-        // 01 Pitch Drift Curve
+        // 02 Pitch Drift Curve
         PitchDriftChartCard(
             diagnostics = diagnostics,
             overallPitchDriftCents = report.overallPitchDriftCents,
@@ -134,7 +150,7 @@ fun AnalyticsChartsView(
             onJumpToMeasure = onJumpToMeasure
         )
 
-        // 02 Tempo Stability Curve
+        // 03 Tempo Stability Curve
         TempoStabilityChartCard(
             diagnostics = diagnostics,
             expectedBpm = report.expectedBpm,
@@ -146,16 +162,409 @@ fun AnalyticsChartsView(
             onJumpToMeasure = onJumpToMeasure
         )
 
-        // 03 Part Health Breakdown
+        // 04 Part Health Breakdown
         PartHealthBreakdownCard(
             rows = partRows,
             onSelectPartFilter = onSelectPartFilter
         )
 
-        // 04 Rehearsal Health Index (0–100)
+        // 05 Rehearsal Health Index (0–100)
         RehearsalHealthIndexCard(score = healthScore)
 
         Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun MacroOverallReviewSection(
+    summary: MacroFeedbackSummary,
+    onJumpToMeasure: (Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("macro_review_card"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AnalyticsSectionHeader(
+            indexLabel = "00",
+            titleJa = "全体総評（マクロ診断）",
+            subtitleJa = "曲全体のピッチ・リズム傾向 / 序盤・中盤・終盤や集中箇所タップで小節へ移動"
+        )
+
+        // 1. Overall Verdict Box + 3-Phase Overview Table
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SwissColors.Ink)
+                .background(SwissColors.White)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = summary.headlineJa,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink
+                )
+                Text(
+                    text = summary.overallVerdictJa,
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    color = SwissColors.InkSecondary
+                )
+            }
+
+            if (summary.phaseProfiles.isNotEmpty()) {
+                SwissHairlineDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                ) {
+                    summary.phaseProfiles.forEachIndexed { index, phase ->
+                        if (index > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(SwissColors.Hairline)
+                            )
+                        }
+                        SongPhaseOverviewCell(
+                            phase = phase,
+                            onClick = { onJumpToMeasure(phase.startMeasure) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Pitch Macro Insight Card
+        MacroCategoryInsightCard(
+            titleJa = "ピッチ・和声の傾向",
+            isPitch = true,
+            insight = summary.pitchInsight,
+            onJumpToMeasure = onJumpToMeasure
+        )
+
+        // 3. Rhythm Macro Insight Card
+        MacroCategoryInsightCard(
+            titleJa = "リズム・テンポの傾向",
+            isPitch = false,
+            insight = summary.rhythmInsight,
+            onJumpToMeasure = onJumpToMeasure
+        )
+
+        // 4. Strengths & Practice Plan Box
+        if (summary.strengthsJa.isNotEmpty() || summary.actionPlanJa.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, SwissColors.Hairline)
+                    .background(SwissColors.White)
+            ) {
+                if (summary.strengthsJa.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "良い点",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = SwissColors.Ink
+                        )
+                        summary.strengthsJa.forEach { item ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Box(modifier = Modifier.padding(top = 3.dp)) {
+                                    CheckIcon(color = SwissColors.Ink, size = 11.dp)
+                                }
+                                Text(
+                                    text = item,
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                    color = SwissColors.Ink,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (summary.strengthsJa.isNotEmpty() && summary.actionPlanJa.isNotEmpty()) {
+                    SwissHairlineDivider()
+                }
+
+                if (summary.actionPlanJa.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SwissColors.NeutralSurface)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "次の練習ポイント",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = SwissColors.SwissRed
+                        )
+                        summary.actionPlanJa.forEachIndexed { idx, action ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "%02d", idx + 1),
+                                    style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                                    color = SwissColors.SwissRed,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                                Text(
+                                    text = action,
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                    color = SwissColors.Ink,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SongPhaseOverviewCell(
+    phase: SongPhaseProfile,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .background(if (phase.pitchHasConcern || phase.rhythmHasConcern) SwissColors.White else SwissColors.NeutralSurface)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = phase.phaseNameJa,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = SwissColors.Ink,
+                maxLines = 1
+            )
+            ChevronRightIcon(color = SwissColors.InkMuted, size = 10.dp)
+        }
+        Text(
+            text = phase.measureRangeLabel,
+            style = MaterialTheme.typography.labelSmall.tabular(),
+            color = SwissColors.InkMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        PhaseStatusLine(
+            label = "音程",
+            status = phase.pitchStatusJa,
+            count = phase.harmonyCount,
+            hasConcern = phase.pitchHasConcern
+        )
+        PhaseStatusLine(
+            label = "リズム",
+            status = phase.rhythmStatusJa,
+            count = phase.rhythmCount,
+            hasConcern = phase.rhythmHasConcern
+        )
+    }
+}
+
+@Composable
+private fun PhaseStatusLine(
+    label: String,
+    status: String,
+    count: Int,
+    hasConcern: Boolean
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = SwissColors.InkMuted,
+                maxLines = 1
+            )
+            Text(
+                text = "${count}件",
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                color = if (hasConcern && count > 0) SwissColors.SwissRed else SwissColors.InkSecondary,
+                maxLines = 1
+            )
+        }
+        Text(
+            text = status,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (hasConcern) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (hasConcern) SwissColors.SwissRed else SwissColors.Ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun MacroCategoryInsightCard(
+    titleJa: String,
+    isPitch: Boolean,
+    insight: MacroCategoryInsight,
+    onJumpToMeasure: (Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, SwissColors.Hairline)
+            .background(SwissColors.White)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SwissColors.NeutralSurface)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (isPitch) {
+                    HarmonyBracketIcon(color = SwissColors.Ink, size = 12.dp)
+                } else {
+                    RhythmTickIcon(color = SwissColors.Ink, size = 12.dp)
+                }
+                Text(
+                    text = titleJa,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .background(if (insight.hasConcern) SwissColors.SwissRed else SwissColors.Ink)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = insight.tendencyBadgeJa,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.White,
+                    maxLines = 1
+                )
+            }
+        }
+
+        SwissHairlineDivider()
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (insight.hotspotZones.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    insight.hotspotZones.forEachIndexed { idx, zone ->
+                        val isTop = idx == 0
+                        Row(
+                            modifier = Modifier
+                                .border(1.dp, if (isTop) SwissColors.SwissRed else SwissColors.Hairline)
+                                .background(if (isTop) SwissColors.SwissRedTint else SwissColors.NeutralSurface)
+                                .clickable { onJumpToMeasure(zone.startMeasure) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = "${zone.labelJa} · ${zone.issueCount}件",
+                                    style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                                    color = if (isTop) SwissColors.SwissRed else SwissColors.Ink,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = zone.dominantPatternJa,
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    color = SwissColors.InkSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                            ChevronRightIcon(
+                                color = if (isTop) SwissColors.SwissRed else SwissColors.InkMuted,
+                                size = 10.dp
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = insight.narrativeJa,
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = SwissColors.Ink
+            )
+
+            insight.vulnerablePartsJa?.let { partsText ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, SwissColors.Hairline)
+                        .background(SwissColors.NeutralSurface)
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "要確認パート",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = SwissColors.InkSecondary,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = partsText,
+                        style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.SemiBold),
+                        color = SwissColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -166,7 +575,7 @@ private fun PriorityHotspotsCard(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AnalyticsSectionHeader(
-            indexLabel = "00",
+            indexLabel = "01",
             titleJa = "優先練習箇所 Top 5",
             subtitleJa = "重要度・密度順のリハーサル重点小節 / タップで先頭小節へ移動",
             trailingMetric = "${hotspots.size}か所"
@@ -184,11 +593,10 @@ private fun PriorityHotspotsCard(
                 }
                 val isTopRank = hotspot.rank == 1
                 val rankText = String.format(Locale.US, "%02d", hotspot.rank)
-                val measureRangeText = if (hotspot.startMeasure == hotspot.endMeasure) {
-                    ClinicFormatters.formatMeasureIndex(hotspot.startMeasure)
-                } else {
-                    "${ClinicFormatters.formatMeasureIndex(hotspot.startMeasure)}–${ClinicFormatters.formatMeasureIndex(hotspot.endMeasure)}"
-                }
+                val measureRangeText = ClinicFormatters.formatMeasureRange(
+                    hotspot.startMeasure,
+                    hotspot.endMeasure
+                )
                 val showSeparateRange = hotspot.sectionLabel != measureRangeText
 
                 Row(
@@ -366,7 +774,7 @@ private fun PitchDriftChartCard(
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AnalyticsSectionHeader(
-            indexLabel = "01",
+            indexLabel = "02",
             titleJa = "ピッチドリフト推移",
             subtitleJa = "±15¢ 許容ライン / 赤点: 超過 / 横軸タップで小節へ移動",
             trailingMetric = trailingSummary
@@ -630,7 +1038,7 @@ private fun TempoStabilityChartCard(
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AnalyticsSectionHeader(
-            indexLabel = "02",
+            indexLabel = "03",
             titleJa = "テンポ安定度推移",
             subtitleJa = "基準BPM ±4% 許容帯 / 赤: 走り・モタり超過 / タップで小節へ移動",
             trailingMetric = trailingSummary
@@ -840,7 +1248,7 @@ private fun PartHealthBreakdownCard(
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AnalyticsSectionHeader(
-            indexLabel = "03",
+            indexLabel = "04",
             titleJa = "パート別診断サマリー",
             subtitleJa = "楽譜順パート別指摘件数 / 行をタップで該当パートに絞り込み"
         )
@@ -931,7 +1339,7 @@ private fun RehearsalHealthIndexCard(score: RehearsalHealthScore) {
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AnalyticsSectionHeader(
-            indexLabel = "04",
+            indexLabel = "05",
             titleJa = "総合スコア",
             subtitleJa = "Rehearsal Health Index (0–100)"
         )

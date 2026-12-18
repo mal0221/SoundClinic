@@ -1,5 +1,6 @@
 package com.soundclinic.app.data
 
+import com.soundclinic.app.ui.components.MacroFeedbackGenerator
 import com.soundclinic.app.ui.components.PartHealthAggregator
 import com.soundclinic.app.ui.components.RehearsalHealthScore
 import com.soundclinic.app.ui.components.RehearsalScoreCalculator
@@ -52,6 +53,7 @@ object ClinicReportExporter {
         val criticalCount = report.issues.count { it.severity == IssueSeverity.CRITICAL }
         val partRows = PartHealthAggregator.buildRows(report.issues, score?.parts.orEmpty())
         val hotspots = SectionHotspotRanker.rankTopHotspots(report, score, maxCount = 5)
+        val macro = MacroFeedbackGenerator.generate(report, score)
         val keyFifthsByMeasure = buildKeyFifthsMap(score)
         val groupedIssues = groupPrioritizedIssuesBySection(report.issues, score)
 
@@ -77,6 +79,57 @@ object ClinicReportExporter {
                 appendLine("## 注意事項")
                 for (warning in report.warnings) {
                     appendLine("- $warning")
+                }
+            }
+
+            appendLine()
+            appendLine("## 全体総評（マクロ診断）")
+            appendLine("**${macro.headlineJa}**")
+            appendLine()
+            appendLine(macro.overallVerdictJa)
+            if (macro.phaseProfiles.isNotEmpty()) {
+                appendLine()
+                appendLine("| 区分 | 小節範囲 | ピッチ傾向 | リズム傾向 | 和声 / リズム |")
+                appendLine("| --- | --- | --- | --- | --- |")
+                for (phase in macro.phaseProfiles) {
+                    appendLine(
+                        "| ${escapeMarkdownCell(phase.phaseNameJa)} | ${escapeMarkdownCell(phase.measureRangeLabel)} | ${escapeMarkdownCell(phase.pitchStatusJa)} | ${escapeMarkdownCell(phase.rhythmStatusJa)} | 和声${phase.harmonyCount} / リズム${phase.rhythmCount} |"
+                    )
+                }
+            }
+            appendLine()
+            appendLine("- **ピッチ・和声の傾向（${macro.pitchInsight.tendencyBadgeJa}）**: ${macro.pitchInsight.narrativeJa}")
+            if (macro.pitchInsight.hotspotZones.isNotEmpty()) {
+                val zoneLine = macro.pitchInsight.hotspotZones.joinToString(" / ") {
+                    "${it.labelJa}（${it.dominantPatternJa}・${it.issueCount}件）"
+                }
+                appendLine("  - 集中箇所: $zoneLine")
+            }
+            macro.pitchInsight.vulnerablePartsJa?.let { partsJa ->
+                appendLine("  - 要確認パート: $partsJa")
+            }
+            appendLine("- **リズム・テンポの傾向（${macro.rhythmInsight.tendencyBadgeJa}）**: ${macro.rhythmInsight.narrativeJa}")
+            if (macro.rhythmInsight.hotspotZones.isNotEmpty()) {
+                val zoneLine = macro.rhythmInsight.hotspotZones.joinToString(" / ") {
+                    "${it.labelJa}（${it.dominantPatternJa}・${it.issueCount}件）"
+                }
+                appendLine("  - 集中箇所: $zoneLine")
+            }
+            macro.rhythmInsight.vulnerablePartsJa?.let { partsJa ->
+                appendLine("  - 要確認パート: $partsJa")
+            }
+            if (macro.strengthsJa.isNotEmpty()) {
+                appendLine()
+                appendLine("### 良い点")
+                for (strength in macro.strengthsJa) {
+                    appendLine("- $strength")
+                }
+            }
+            if (macro.actionPlanJa.isNotEmpty()) {
+                appendLine()
+                appendLine("### 次の練習ポイント")
+                macro.actionPlanJa.forEachIndexed { idx, step ->
+                    appendLine("${idx + 1}. $step")
                 }
             }
 
@@ -156,6 +209,7 @@ object ClinicReportExporter {
         val criticalCount = report.issues.count { it.severity == IssueSeverity.CRITICAL }
         val partRows = PartHealthAggregator.buildRows(report.issues, score?.parts.orEmpty())
         val hotspots = SectionHotspotRanker.rankTopHotspots(report, score, maxCount = 5)
+        val macro = MacroFeedbackGenerator.generate(report, score)
         val keyFifthsByMeasure = buildKeyFifthsMap(score)
         val groupedIssues = groupPrioritizedIssuesBySection(report.issues, score)
 
@@ -200,6 +254,16 @@ object ClinicReportExporter {
             appendLine("  .detail { margin-top: 3px; font-size: 12px; color: #55555C; }")
             appendLine("  .metric { font-weight: 700; color: #E4002B; white-space: nowrap; }")
             appendLine("  .empty { border: 1px solid #D8D8DE; background: #F5F5F7; padding: 12px; font-size: 13px; color: #55555C; }")
+            appendLine("  .macro-box { border: 1px solid #111111; background: #FFFFFF; padding: 12px; margin-bottom: 12px; }")
+            appendLine("  .macro-headline { font-size: 14px; font-weight: 700; margin-bottom: 4px; }")
+            appendLine("  .macro-verdict { font-size: 12px; color: #55555C; }")
+            appendLine("  .macro-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 12px; }")
+            appendLine("  .macro-card { border: 1px solid #D8D8DE; padding: 10px 12px; background: #FFFFFF; font-size: 12px; }")
+            appendLine("  .macro-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-weight: 700; }")
+            appendLine("  .badge-concern { display: inline-block; background: #E4002B; color: #FFFFFF; font-size: 11px; font-weight: 700; padding: 1px 6px; }")
+            appendLine("  .badge-stable { display: inline-block; background: #111111; color: #FFFFFF; font-size: 11px; font-weight: 700; padding: 1px 6px; }")
+            appendLine("  .macro-list { margin: 4px 0 0 0; padding-left: 18px; font-size: 12px; }")
+            appendLine("  .macro-list li { margin-bottom: 3px; }")
             appendLine("  @media print { body { padding: 0; } .sheet { max-width: none; } }")
             appendLine("</style>")
             appendLine("</head>")
@@ -241,6 +305,72 @@ object ClinicReportExporter {
                 for (warning in report.warnings) {
                     appendLine("  <div>• ${escapeHtml(warning)}</div>")
                 }
+                appendLine("</div>")
+            }
+
+            appendLine("<h2>全体総評（マクロ診断）</h2>")
+            appendLine("<div class=\"macro-box\">")
+            appendLine("  <div class=\"macro-headline\">${escapeHtml(macro.headlineJa)}</div>")
+            appendLine("  <div class=\"macro-verdict tnum\">${escapeHtml(macro.overallVerdictJa)}</div>")
+            appendLine("</div>")
+            if (macro.phaseProfiles.isNotEmpty()) {
+                appendLine("<table class=\"tnum\">")
+                appendLine("  <thead><tr><th style=\"width:72px;\">区分</th><th style=\"width:120px;\">小節範囲</th><th>ピッチ傾向</th><th>リズム傾向</th><th style=\"width:136px;\">和声 / リズム</th></tr></thead>")
+                appendLine("  <tbody>")
+                for (phase in macro.phaseProfiles) {
+                    val pitchClass = if (phase.pitchHasConcern) " class=\"kpi-accent\"" else ""
+                    val rhythmClass = if (phase.rhythmHasConcern) " class=\"kpi-accent\"" else ""
+                    appendLine(
+                        "    <tr><td><strong>${escapeHtml(phase.phaseNameJa)}</strong></td><td>${escapeHtml(phase.measureRangeLabel)}</td><td$pitchClass>${escapeHtml(phase.pitchStatusJa)}</td><td$rhythmClass>${escapeHtml(phase.rhythmStatusJa)}</td><td>和声${phase.harmonyCount} / リズム${phase.rhythmCount}</td></tr>"
+                    )
+                }
+                appendLine("  </tbody>")
+                appendLine("</table>")
+            }
+            appendLine("<div class=\"macro-grid\">")
+            for ((catTitle, insight) in listOf("ピッチ・和声の傾向" to macro.pitchInsight, "リズム・テンポの傾向" to macro.rhythmInsight)) {
+                val badgeCls = if (insight.hasConcern) "badge-concern" else "badge-stable"
+                appendLine("  <div class=\"macro-card\">")
+                appendLine("    <div class=\"macro-card-head\"><span>${escapeHtml(catTitle)}</span><span class=\"$badgeCls\">${escapeHtml(insight.tendencyBadgeJa)}</span></div>")
+                appendLine("    <div class=\"tnum\">${escapeHtml(insight.narrativeJa)}</div>")
+                if (insight.hotspotZones.isNotEmpty()) {
+                    val zonesText = insight.hotspotZones.joinToString(" / ") {
+                        "${it.labelJa}（${it.dominantPatternJa}・${it.issueCount}件）"
+                    }
+                    appendLine("    <div class=\"detail tnum\"><strong>集中箇所:</strong> ${escapeHtml(zonesText)}</div>")
+                }
+                insight.vulnerablePartsJa?.let { partsJa ->
+                    appendLine("    <div class=\"detail tnum\"><strong>要確認パート:</strong> ${escapeHtml(partsJa)}</div>")
+                }
+                appendLine("  </div>")
+            }
+            appendLine("</div>")
+            if (macro.strengthsJa.isNotEmpty() || macro.actionPlanJa.isNotEmpty()) {
+                appendLine("<div class=\"macro-grid\">")
+                appendLine("  <div class=\"macro-card\">")
+                appendLine("    <div class=\"macro-card-head\"><span>良い点</span></div>")
+                if (macro.strengthsJa.isNotEmpty()) {
+                    appendLine("    <ul class=\"macro-list tnum\">")
+                    for (strength in macro.strengthsJa) {
+                        appendLine("      <li>${escapeHtml(strength)}</li>")
+                    }
+                    appendLine("    </ul>")
+                } else {
+                    appendLine("    <div class=\"detail\">特記事項なし</div>")
+                }
+                appendLine("  </div>")
+                appendLine("  <div class=\"macro-card\" style=\"background:#F5F5F7;\">")
+                appendLine("    <div class=\"macro-card-head\"><span class=\"kpi-accent\">次の練習ポイント</span></div>")
+                if (macro.actionPlanJa.isNotEmpty()) {
+                    appendLine("    <ol class=\"macro-list tnum\">")
+                    for (step in macro.actionPlanJa) {
+                        appendLine("      <li>${escapeHtml(step)}</li>")
+                    }
+                    appendLine("    </ol>")
+                } else {
+                    appendLine("    <div class=\"detail\">特記事項なし</div>")
+                }
+                appendLine("  </div>")
                 appendLine("</div>")
             }
 
@@ -481,11 +611,7 @@ object ClinicReportExporter {
     }
 
     private fun formatHotspotMeasureRange(hotspot: SectionHotspot): String =
-        if (hotspot.startMeasure == hotspot.endMeasure) {
-            ClinicFormatters.formatMeasureIndex(hotspot.startMeasure)
-        } else {
-            "${ClinicFormatters.formatMeasureIndex(hotspot.startMeasure)}–${ClinicFormatters.formatMeasureIndex(hotspot.endMeasure)}"
-        }
+        ClinicFormatters.formatMeasureRange(hotspot.startMeasure, hotspot.endMeasure)
 
     private fun escapeMarkdownCell(text: String): String =
         text.replace("\\", "\\\\")

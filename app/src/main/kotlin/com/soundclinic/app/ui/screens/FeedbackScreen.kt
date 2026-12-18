@@ -215,7 +215,7 @@ fun FeedbackScreen(
         listOf(
             FeedbackTab.SCORE_CANVAS to "楽譜",
             FeedbackTab.PDF_OVERLAY to "PDF原譜",
-            FeedbackTab.ANALYTICS to "推移",
+            FeedbackTab.ANALYTICS to "総評",
             FeedbackTab.ISSUE_LIST to "一覧"
         )
     }
@@ -530,7 +530,7 @@ fun FeedbackScreen(
                         )
                     }
 
-                    // Row 2: 4 Tabs (`楽譜 | PDF原譜 | 推移 | 一覧`)
+                    // Row 2: 4 Tabs (`楽譜 | PDF原譜 | 総評 | 一覧`)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2524,7 +2524,7 @@ private fun NoScoreCanvasFallback(
             )
             Text(
                 text = if (isArchivedReport) {
-                    "保存された診断レポートは「推移」および「一覧」タブで詳細を確認できます。"
+                    "保存された診断レポートは「総評」および「一覧」タブで詳細を確認できます。"
                 } else {
                     "音響単独診断の結果は「指摘一覧」タブから確認できます。楽譜（.mxl / .mscz / .mid）を追加するとピアノロール・五線譜上に直接指摘を重ねて表示できます。"
                 },
@@ -2534,7 +2534,7 @@ private fun NoScoreCanvasFallback(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isArchivedReport) {
                     SwissOutlineButton(
-                        text = "推移を表示",
+                        text = "総評を表示",
                         onClick = onJumpToAnalytics,
                         accent = true
                     )

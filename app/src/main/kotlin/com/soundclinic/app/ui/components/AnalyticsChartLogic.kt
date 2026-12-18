@@ -452,7 +452,7 @@ data class SectionHotspot(
 
 /**
  * Segments an [AnalysisReport] by rehearsal marks (when present in [ScoreDocument.measures])
- * or deterministic 8-measure chunks (`1小節–8小節`, `9小節–16小節`, ...), scores trouble density,
+ * or deterministic 8-measure chunks (`1〜8小節`, `9〜16小節`, ...), scores trouble density,
  * and returns the top priority practice hotspots (`1..maxCount`).
  */
 object SectionHotspotRanker {
@@ -610,7 +610,7 @@ object SectionHotspotRanker {
             }
         }
 
-        // Fallback: deterministic 8-measure chunks (1小節–8小節, 9小節–16小節, ...)
+        // Fallback: deterministic 8-measure chunks (1〜8小節, 9〜16小節, ...)
         val maxMeasure = maxOf(
             report.totalMeasures,
             report.issues.maxOfOrNull { it.measureNumber } ?: 1,
@@ -624,11 +624,7 @@ object SectionHotspotRanker {
             val chunkStart = chunkIndex * DEFAULT_CHUNK_MEASURES + 1
             val chunkEnd = minOf(chunkStart + DEFAULT_CHUNK_MEASURES - 1, maxOf(maxMeasure, m))
             val segment = chunkMap.getOrPut(chunkIndex) {
-                val label = if (chunkStart == chunkEnd) {
-                    ClinicFormatters.formatMeasureIndex(chunkStart)
-                } else {
-                    "${ClinicFormatters.formatMeasureIndex(chunkStart)}–${ClinicFormatters.formatMeasureIndex(chunkEnd)}"
-                }
+                val label = ClinicFormatters.formatMeasureRange(chunkStart, chunkEnd)
                 MutableSegment(
                     label = label,
                     startMeasure = chunkStart,
