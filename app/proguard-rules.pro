@@ -7,7 +7,7 @@
 -keep class com.soundclinic.app.data.SessionSummary { *; }
 
 # Keep enum values() / valueOf(String) used for JSON schema deserialization
--keepclassmembers enum * {
+-keepclassmembers enum com.soundclinic.** {
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }

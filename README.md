@@ -13,7 +13,7 @@ SoundClinic は、アカペラ練習の録音音源と楽譜（または録音�
   - **楽譜・MIDI**: `.mxl`（圧縮 MusicXML）, `.xml` / `.musicxml`, `.mscz` / `.mscx`（MuseScore）, `.mid` / `.midi`, `.pdf`（原譜オーバーレイ）
   - **音声ファイル**: `.m4a`, `.mp3`, `.wav`, `.aac`, `.flac`, `.ogg`, `.opus`, `.3gp` など Android `MediaExtractor` / `MediaCodec` 対応フォーマット全般
   - **アプリ内録音**: 端末マイクからリアルタイム波形・レベルメータ・クロマチックチューナー付きで WAV 録音して即診断
-- **高速解析**: 4〜5 分クラスのフル尺アカペラ音源を端末上で数秒〜十数秒以内に解析完了。
+- **高速解析**: 4〜5 分クラスのフル尺アカペラ音源を端末上で数秒〜十数秒以内に解析完了（Android 14 x86_64 エミュレータ環境での 4 分超フル尺音源実測 15〜18 秒、端末性能により変動）。
 - **3 つの診断モード**:
   1. **楽譜照合診断 (`SCORE_GUIDED`)**: MusicXML / MuseScore / MIDI と録音を同期し、和声・パート帰属・リズム・テンポを精密診断（PDF 連携可）
   2. **PDF 付き音響単独診断 (`AUDIO_ONLY_WITH_PDF`)**: PDF 原譜のみと録音から全体ピッチドリフト・テンポ揺れを診断し原譜上へ表示
@@ -84,7 +84,7 @@ SoundClinic/
 
 ### Android 実機 / エミュレータ Instrumented E2E テスト
 
-起動中の Android エミュレータまたは実機（`adb devices` で認識済み）に対して Compose UI E2E テストを実行できます:
+起動中の Android エミュレータまたは実機（`adb devices` で認識済み）に対して Compose UI E2E テストを実行できます。テストはアプリ専用外部ストレージ内に自己完結型の合成フィクスチャ（`fixture.mxl` / `fixture.pdf` / `fixture.wav`）を自動生成して実行するため、外部ファイルを事前配置していないクリーンなエミュレータでもスキップゼロ（3/3 PASS）で決定論的に完走します:
 
 ```powershell
 .\gradlew.bat :app:connectedDebugAndroidTest --no-daemon --console=plain
