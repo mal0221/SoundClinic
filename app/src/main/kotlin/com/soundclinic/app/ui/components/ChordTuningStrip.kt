@@ -21,7 +21,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -153,6 +155,7 @@ object ChordTuningStripLogic {
 fun ChordTuningStrip(
     guide: MeasureChordGuide,
     measureIssues: List<ClinicIssue>,
+    selectedPartIds: Set<String> = emptySet(),
     onTapPart: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -306,6 +309,7 @@ fun ChordTuningStrip(
             SwissHairlineDivider()
             PartTuningRow(
                 row = row,
+                isSelectedPart = row.partId in selectedPartIds,
                 onClick = { onTapPart(row.partId) }
             )
         }
@@ -315,9 +319,13 @@ fun ChordTuningStrip(
 @Composable
 private fun PartTuningRow(
     row: PartTuningRowState,
+    isSelectedPart: Boolean,
     onClick: () -> Unit
 ) {
-    val rowBg = if (row.isDeviated) SwissColors.SwissRedTint else SwissColors.White
+    val rowBg = when {
+        row.isDeviated || isSelectedPart -> SwissColors.SwissRedTint
+        else -> SwissColors.White
+    }
     val jiFormatted = ClinicFormatters.formatCents(row.justIntonationOffsetCents)
     val observedFormatted = row.observedDeviationCents?.let { ClinicFormatters.formatCents(it) } ?: "--"
     val observedColor = when {
@@ -331,6 +339,9 @@ private fun PartTuningRow(
         if (row.observedDeviationCents != null) {
             append(" 実測 $observedFormatted")
         }
+        if (isSelectedPart) {
+            append(" 再生パート選択中")
+        }
     }
 
     Column(
@@ -339,15 +350,28 @@ private fun PartTuningRow(
             .defaultMinSize(minHeight = 40.dp)
             .semantics { contentDescription = accessibilityLabel }
             .background(rowBg)
+            .then(
+                if (isSelectedPart) {
+                    Modifier.drawBehind {
+                        drawRect(
+                            color = SwissColors.SwissRed,
+                            topLeft = Offset.Zero,
+                            size = Size(2.dp.toPx(), size.height)
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // Tier 1: Part + Note on left, full non-truncating interval chip + JI target on right
+        // Tier 1: Part + Note on left (noteName unweighted so never crushed), full interval chip + JI target on right
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier.weight(1f),
@@ -359,7 +383,9 @@ private fun PartTuningRow(
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = SwissColors.Ink,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Text(
                     text = row.noteName,

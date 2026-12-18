@@ -53,6 +53,8 @@ class SongMinimapGeometryTest {
 
         assertTrue(SongMinimapGeometry.buildBuckets(0, emptyList()).isEmpty())
         assertTrue(SongMinimapGeometry.buildBuckets(-5, emptyList()).isEmpty())
+        assertTrue(SongMinimapGeometry.buildBuckets(10, emptyList(), maxBuckets = 0).isEmpty())
+        assertTrue(SongMinimapGeometry.buildBuckets(10, emptyList(), maxBuckets = -1).isEmpty())
     }
 
     @Test
@@ -98,7 +100,10 @@ class SongMinimapGeometryTest {
         assertNull(SongMinimapGeometry.tapXToMeasure(10f, widthPx = 0f, totalMeasures = 201))
         assertNull(SongMinimapGeometry.tapXToMeasure(10f, widthPx = -50f, totalMeasures = 201))
         assertNull(SongMinimapGeometry.tapXToMeasure(Float.NaN, widthPx = 300f, totalMeasures = 201))
+        assertNull(SongMinimapGeometry.tapXToMeasure(Float.POSITIVE_INFINITY, widthPx = 300f, totalMeasures = 201))
+        assertNull(SongMinimapGeometry.tapXToMeasure(Float.NEGATIVE_INFINITY, widthPx = 300f, totalMeasures = 201))
         assertNull(SongMinimapGeometry.tapXToMeasure(50f, widthPx = Float.NaN, totalMeasures = 201))
+        assertNull(SongMinimapGeometry.tapXToMeasure(50f, widthPx = Float.POSITIVE_INFINITY, totalMeasures = 201))
         assertNull(SongMinimapGeometry.tapXToMeasure(50f, widthPx = 300f, totalMeasures = 0))
         assertNull(SongMinimapGeometry.tapXToMeasure(50f, widthPx = 300f, totalMeasures = -1))
     }

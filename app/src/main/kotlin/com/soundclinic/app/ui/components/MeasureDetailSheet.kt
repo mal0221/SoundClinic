@@ -73,6 +73,7 @@ fun MeasureDetailSheet(
     isActiveIssueResolved: Boolean = false,
     chordGuide: MeasureChordGuide? = null,
     isSplitPane: Boolean = false,
+    portraitMaxHeight: Dp = 380.dp,
     onToggleIssueResolved: (String) -> Unit = {},
     onSelectIssue: (ClinicIssue) -> Unit,
     onDismiss: () -> Unit,
@@ -94,7 +95,7 @@ fun MeasureDetailSheet(
     } else {
         modifier
             .fillMaxWidth()
-            .heightIn(max = 400.dp)
+            .heightIn(max = portraitMaxHeight)
             .background(SwissColors.NeutralSurface)
     }
 
@@ -353,6 +354,7 @@ fun MeasureDetailSheet(
                         ChordTuningStrip(
                             guide = chordGuide,
                             measureIssues = measureIssues,
+                            selectedPartIds = playback.selectedPartIds,
                             onTapPart = onToggleReferencePart
                         )
                     }
@@ -491,7 +493,7 @@ fun MeasureDetailSheet(
 }
 
 @Composable
-private fun CollapsibleChevronIcon(
+internal fun CollapsibleChevronIcon(
     expanded: Boolean,
     color: Color,
     size: Dp = 12.dp
