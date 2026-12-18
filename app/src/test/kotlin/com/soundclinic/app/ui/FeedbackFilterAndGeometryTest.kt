@@ -1,0 +1,334 @@
+package com.soundclinic.app.ui
+
+import com.soundclinic.app.ui.components.PdfOverlayGeometry
+import com.soundclinic.app.ui.components.PixelRect
+import com.soundclinic.app.ui.components.ScoreCanvasGeometry
+import com.soundclinic.app.ui.state.ClinicFormatters
+import com.soundclinic.app.ui.state.FeedbackFilterState
+import com.soundclinic.app.ui.state.extractAttributedPartNames
+import com.soundclinic.app.ui.state.filterIssues
+import com.soundclinic.model.AttributionConfidence
+import com.soundclinic.model.ClinicIssue
+import com.soundclinic.model.IssueCategory
+import com.soundclinic.model.IssueSeverity
+import com.soundclinic.model.IssueType
+import com.soundclinic.model.MeasureInfo
+import com.soundclinic.model.MeasureLayoutBox
+import com.soundclinic.model.ScoreDocument
+import com.soundclinic.model.ScoreFormat
+import com.soundclinic.model.ScorePart
+import com.soundclinic.model.TimeSignature
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FeedbackFilterAndGeometryTest {
+
+    private fun sampleIssue(
+        id: String,
+        category: IssueCategory = IssueCategory.HARMONY,
+        type: IssueType = IssueType.HARMONY_FLAT,
+        severity: IssueSeverity = IssueSeverity.WARNING,
+        measureNumber: Int = 1,
+        beatInMeasure: Double = 0.0,
+        attributedParts: List<String> = emptyList(),
+        deviationCents: Double? = -24.0,
+        deviationMs: Double? = null
+    ): ClinicIssue = ClinicIssue(
+        id = id,
+        category = category,
+        type = type,
+        severity = severity,
+        measureNumber = measureNumber,
+        beatInMeasure = beatInMeasure,
+        scoreStartSec = (measureNumber - 1) * 2.0,
+        scoreEndSec = (measureNumber - 1) * 2.0 + 1.0,
+        audioStartSec = (measureNumber - 1) * 2.0,
+        audioEndSec = (measureNumber - 1) * 2.0 + 1.0,
+        deviationCents = deviationCents,
+        deviationMs = deviationMs,
+        attributedParts = attributedParts,
+        attributionConfidence = if (attributedParts.isEmpty()) {
+            AttributionConfidence.ENSEMBLE
+        } else {
+            AttributionConfidence.HIGH
+        },
+        titleJa = "テスト指摘 $id",
+        detailJa = "詳細",
+        adviceJa = "助言"
+    )
+
+    private fun sampleScoreWithVariableMeter(): ScoreDocument {
+        val parts = listOf(
+            ScorePart(id = "P1", name = "Lead", shortName = "Lead", clef = "G", octaveShift = 0),
+            ScorePart(id = "P2", name = "Tenor", shortName = "Ten", clef = "G8vb", octaveShift = -1),
+            ScorePart(id = "P3", name = "Bass", shortName = "Bass", clef = "F", octaveShift = 0),
+            ScorePart(id = "P4", name = "Alto", shortName = "Alt", clef = "C", octaveShift = 0)
+        )
+        val measures = listOf(
+            MeasureInfo(
+                number = 51,
+                startSec = 0.0,
+                durationSec = 2.0,
+                timeSignature = TimeSignature(4, 4),
+                tempoBpm = 120.0
+            ),
+            MeasureInfo(
+                number = 52,
+                startSec = 2.0,
+                durationSec = 1.0,
+                timeSignature = TimeSignature(2, 4),
+                tempoBpm = 120.0,
+                rehearsalMark = "2A"
+            ),
+            MeasureInfo(
+                number = 53,
+                startSec = 3.0,
+                durationSec = 2.0,
+                timeSignature = TimeSignature(4, 4),
+                tempoBpm = 120.0
+            )
+        )
+        return ScoreDocument(
+            title = "Test A Cappella",
+            format = ScoreFormat.MUSIC_XML,
+            parts = parts,
+            measures = measures,
+            notes = emptyList(),
+            totalDurationSec = 5.0
+        )
+    }
+
+    @Test
+    fun filterIssues_filtersByCategorySeverityPartAndSortsDeterministically() {
+        val issues = listOf(
+            sampleIssue(
+                id = "i-warn-late",
+                category = IssueCategory.RHYTHM,
+                type = IssueType.RHYTHM_LATE_ONSET,
+                severity = IssueSeverity.WARNING,
+                measureNumber = 52,
+                beatInMeasure = 1.0,
+                attributedParts = listOf("Bass"),
+                deviationCents = null,
+                deviationMs = 68.0
+            ),
+            sampleIssue(
+                id = "i-crit-flat",
+                category = IssueCategory.HARMONY,
+                type = IssueType.HARMONY_FLAT,
+                severity = IssueSeverity.CRITICAL,
+                measureNumber = 52,
+                beatInMeasure = 1.0,
+                attributedParts = listOf("Lead", "Tenor"),
+                deviationCents = -38.0
+            ),
+            sampleIssue(
+                id = "i-early-m51",
+                category = IssueCategory.HARMONY,
+                type = IssueType.HARMONY_SHARP,
+                severity = IssueSeverity.WARNING,
+                measureNumber = 51,
+                beatInMeasure = 2.0,
+                attributedParts = listOf("Tenor"),
+                deviationCents = 25.0
+            )
+        )
+
+        // All issues sorted by (measureNumber, beatInMeasure, CRITICAL before WARNING, id)
+        val sortedAll = filterIssues(issues, FeedbackFilterState())
+        assertEquals(listOf("i-early-m51", "i-crit-flat", "i-warn-late"), sortedAll.map { it.id })
+
+        // Category filter
+        val harmonyOnly = filterIssues(issues, categoryFilter = IssueCategory.HARMONY)
+        assertEquals(listOf("i-early-m51", "i-crit-flat"), harmonyOnly.map { it.id })
+
+        val rhythmOnly = filterIssues(issues, categoryFilter = IssueCategory.RHYTHM)
+        assertEquals(listOf("i-warn-late"), rhythmOnly.map { it.id })
+
+        // Severity filter
+        val criticalOnly = filterIssues(issues, severityFilter = IssueSeverity.CRITICAL)
+        assertEquals(listOf("i-crit-flat"), criticalOnly.map { it.id })
+
+        // Part filter (case-insensitive & trimmed)
+        val tenorIssues = filterIssues(issues, partFilter = "  tenor ")
+        assertEquals(listOf("i-early-m51", "i-crit-flat"), tenorIssues.map { it.id })
+
+        // Combined filter
+        val critTenor = filterIssues(
+            issues,
+            FeedbackFilterState(
+                categoryFilter = IssueCategory.HARMONY,
+                severityFilter = IssueSeverity.CRITICAL,
+                partFilter = "Tenor"
+            )
+        )
+        assertEquals(listOf("i-crit-flat"), critTenor.map { it.id })
+
+        // Distinct part names preserve insertion order
+        assertEquals(listOf("Bass", "Lead", "Tenor"), extractAttributedPartNames(issues))
+    }
+
+    @Test
+    fun scoreCanvasGeometry_handlesVariableTimeSignaturesAndHitTesting() {
+        val score = sampleScoreWithVariableMeter()
+        val layout = ScoreCanvasGeometry.computeLayout(
+            score = score,
+            zoom = 1.0f,
+            baseBeatWidthPx = 50f,
+            headerHeightPx = 60f,
+            staffLineSpacingPx = 10f,
+            staffGapPx = 40f,
+            leftPaddingPx = 20f
+        )
+
+        val span51 = layout.spanForMeasure(51)!!
+        val span52 = layout.spanForMeasure(52)!!
+        val span53 = layout.spanForMeasure(53)!!
+
+        // 4/4 measure width = 200px, 2/4 measure width = 100px
+        assertEquals(20f, span51.startX, 0.01f)
+        assertEquals(200f, span51.width, 0.01f)
+        assertEquals(220f, span52.startX, 0.01f)
+        assertEquals(100f, span52.width, 0.01f)
+        assertEquals(320f, span53.startX, 0.01f)
+        assertEquals(200f, span53.width, 0.01f)
+
+        // measureX interpolation inside 2/4 measure 52 (beat 1.0 is halfway across 100px -> 270px)
+        assertEquals(270f, ScoreCanvasGeometry.measureX(layout, 52, 1.0)!!, 0.01f)
+        assertNull(ScoreCanvasGeometry.measureX(layout, 999, 0.0))
+
+        // playheadX interpolation: t=2.5s is halfway through measure 52 (2.0..3.0s) -> 270px
+        assertEquals(270f, ScoreCanvasGeometry.playheadX(layout, 2.5)!!, 0.01f)
+
+        // hitTestMeasure maps taps accurately across variable-width measures
+        assertEquals(51, ScoreCanvasGeometry.hitTestMeasure(layout, 120f))
+        assertEquals(52, ScoreCanvasGeometry.hitTestMeasure(layout, 265f))
+        assertEquals(53, ScoreCanvasGeometry.hitTestMeasure(layout, 350f))
+        assertNull(ScoreCanvasGeometry.hitTestMeasure(layout, 5f))
+
+        // hitTestIssue selects closest issue in m.52
+        val issueM52 = sampleIssue(
+            id = "m52-b1",
+            severity = IssueSeverity.CRITICAL,
+            measureNumber = 52,
+            beatInMeasure = 1.0,
+            attributedParts = listOf("Lead")
+        )
+        val issueM53 = sampleIssue(
+            id = "m53-b2",
+            severity = IssueSeverity.WARNING,
+            measureNumber = 53,
+            beatInMeasure = 2.0,
+            attributedParts = listOf("Bass")
+        )
+        val hit = ScoreCanvasGeometry.hitTestIssue(
+            layout = layout,
+            issues = listOf(issueM52, issueM53),
+            x = 272f,
+            y = 100f,
+            hitRadiusPx = 30f
+        )
+        assertEquals("m52-b1", hit?.id)
+    }
+
+    @Test
+    fun scoreCanvasGeometry_pitchToStaffY_matchesStandardClefLines() {
+        val score = sampleScoreWithVariableMeter()
+        val layout = ScoreCanvasGeometry.computeLayout(
+            score = score,
+            staffLineSpacingPx = 10f
+        )
+
+        val trebleBand = layout.bandForPart("P1")!! // G
+        val tenorBand = layout.bandForPart("P2")!!  // G8vb
+        val bassBand = layout.bandForPart("P3")!!   // F
+        val altoBand = layout.bandForPart("P4")!!   // C
+
+        // Treble clef: E4 (64) on bottom line, F5 (77) on top line
+        assertEquals(trebleBand.bottomLineY, ScoreCanvasGeometry.pitchToStaffY(64, trebleBand), 0.01f)
+        assertEquals(trebleBand.topY, ScoreCanvasGeometry.pitchToStaffY(77, trebleBand), 0.01f)
+
+        // Vocal Tenor (G8vb): E3 (52) on bottom line, F4 (65) on top line
+        assertEquals(tenorBand.bottomLineY, ScoreCanvasGeometry.pitchToStaffY(52, tenorBand), 0.01f)
+        assertEquals(tenorBand.topY, ScoreCanvasGeometry.pitchToStaffY(65, tenorBand), 0.01f)
+
+        // Bass clef: G2 (43) on bottom line, A3 (57) on top line
+        assertEquals(bassBand.bottomLineY, ScoreCanvasGeometry.pitchToStaffY(43, bassBand), 0.01f)
+        assertEquals(bassBand.topY, ScoreCanvasGeometry.pitchToStaffY(57, bassBand), 0.01f)
+
+        // Alto clef: C4 (60) on exact middle line (centerY)
+        assertEquals(altoBand.centerY, ScoreCanvasGeometry.pitchToStaffY(60, altoBand), 0.01f)
+
+        // Higher pitch has smaller Y coordinate
+        assertTrue(ScoreCanvasGeometry.pitchToStaffY(72, trebleBand) < ScoreCanvasGeometry.pitchToStaffY(60, trebleBand))
+
+        // Accidental check
+        assertFalse(ScoreCanvasGeometry.isAccidentalPitch(60)) // C4
+        assertTrue(ScoreCanvasGeometry.isAccidentalPitch(61))  // C#4
+    }
+
+    @Test
+    fun pdfOverlayGeometry_mapsNormalizedBoxesAndHitTestsAccurately() {
+        // Portrait A4-like bitmap (800x1000) inside wide container (1000x500)
+        // Expected height = 500, width = 400, centered horizontally at x = 300..700
+        val imageRect = PdfOverlayGeometry.computeImageDisplayRect(
+            containerWidth = 1000f,
+            containerHeight = 500f,
+            bitmapWidth = 800,
+            bitmapHeight = 1000
+        )
+        assertEquals(300f, imageRect.left, 0.01f)
+        assertEquals(0f, imageRect.top, 0.01f)
+        assertEquals(700f, imageRect.right, 0.01f)
+        assertEquals(500f, imageRect.bottom, 0.01f)
+
+        val box1 = MeasureLayoutBox(
+            measureNumber = 1,
+            pageIndex = 0,
+            systemIndex = 0,
+            leftNorm = 0.10f,
+            topNorm = 0.20f,
+            rightNorm = 0.50f,
+            bottomNorm = 0.40f
+        )
+        val box2 = MeasureLayoutBox(
+            measureNumber = 2,
+            pageIndex = 0,
+            systemIndex = 0,
+            leftNorm = 0.50f,
+            topNorm = 0.20f,
+            rightNorm = 0.90f,
+            bottomNorm = 0.40f
+        )
+
+        val rect1 = PdfOverlayGeometry.toPixelRect(box1, imageRect)
+        assertEquals(PixelRect(340f, 100f, 500f, 200f), rect1)
+
+        // Tap inside box 1
+        val hit1 = PdfOverlayGeometry.hitTestBox(listOf(box1, box2), 400f, 150f, imageRect)
+        assertNotNull(hit1)
+        assertEquals(1, hit1!!.measureNumber)
+
+        // Tap inside box 2
+        val hit2 = PdfOverlayGeometry.hitTestBox(listOf(box1, box2), 560f, 150f, imageRect)
+        assertEquals(2, hit2?.measureNumber)
+
+        // Tap outside page margin (letterbox left gutter)
+        assertNull(PdfOverlayGeometry.hitTestBox(listOf(box1, box2), 100f, 150f, imageRect))
+    }
+
+    @Test
+    fun formatters_produceExpectedSwissTabularStrings() {
+        assertEquals("m.052", ClinicFormatters.formatMeasureIndex(52))
+        assertEquals("p.01/23", ClinicFormatters.formatPageIndex(0, 23))
+        assertEquals("-24¢", ClinicFormatters.formatCents(-24.2))
+        assertEquals("+68ms", ClinicFormatters.formatMs(68.0))
+        assertEquals("185 BPM", ClinicFormatters.formatBpm(185.0))
+        assertEquals("01:05.4", ClinicFormatters.formatDurationSec(65.4))
+        assertEquals("64%", ClinicFormatters.formatPercent(0.64f))
+    }
+}

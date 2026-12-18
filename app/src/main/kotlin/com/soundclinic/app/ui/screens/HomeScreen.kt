@@ -1,0 +1,623 @@
+package com.soundclinic.app.ui.screens
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.soundclinic.app.ui.components.CloseIcon
+import com.soundclinic.app.ui.components.RecordDotIcon
+import com.soundclinic.app.ui.components.StopIcon
+import com.soundclinic.app.ui.components.SwissHairlineDivider
+import com.soundclinic.app.ui.components.SwissOutlineButton
+import com.soundclinic.app.ui.components.SwissSolidButton
+import com.soundclinic.app.ui.state.AudioSourceSummary
+import com.soundclinic.app.ui.state.ClinicFormatters
+import com.soundclinic.app.ui.state.ClinicUiCallbacks
+import com.soundclinic.app.ui.state.ClinicUiState
+import com.soundclinic.app.ui.state.ImportedScoreSummary
+import com.soundclinic.app.ui.state.RecorderUiState
+import com.soundclinic.app.ui.theme.SwissColors
+import com.soundclinic.app.ui.theme.tabular
+import com.soundclinic.model.AnalysisMode
+
+/**
+ * Swiss International Typographic Style Home screen with 3 asymmetric architectural bands:
+ * 01 Score / MIDI + optional PDF, 02 Practice Audio / In-App Recorder, and Diagnostic Settings,
+ * anchored by a solid Ink bottom bar with a Swiss Red primary CTA.
+ */
+@Composable
+fun HomeScreen(
+    state: ClinicUiState,
+    callbacks: ClinicUiCallbacks,
+    modifier: Modifier = Modifier
+) {
+    val plannedMode = when {
+        state.scoreSummary != null && state.scoreDocument != null -> AnalysisMode.SCORE_GUIDED
+        state.scoreSummary?.hasPdf == true || state.pdfTotalPages > 0 -> AnalysisMode.AUDIO_ONLY_WITH_PDF
+        else -> AnalysisMode.AUDIO_ONLY
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SwissColors.White)
+            .statusBarsPadding()
+    ) {
+        // Editorial Swiss Masthead
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(6.dp)
+                        .height(26.dp)
+                        .background(SwissColors.SwissRed)
+                )
+                Text(
+                    text = "SoundClinic",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = SwissColors.Ink
+                )
+            }
+            Text(
+                text = "アカペラ和声・リズム診断",
+                style = MaterialTheme.typography.bodySmall,
+                color = SwissColors.InkSecondary
+            )
+        }
+        SwissHairlineDivider(color = SwissColors.Ink, thickness = 1.5.dp)
+
+        // Optional error banner
+        state.errorMessageJa?.let { errorMsg ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SwissColors.SwissRedTint)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = errorMsg,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = SwissColors.SwissRed,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clickable(onClick = callbacks.onDismissError)
+                        .padding(4.dp)
+                ) {
+                    CloseIcon(color = SwissColors.SwissRed, size = 12.dp)
+                }
+            }
+            SwissHairlineDivider(color = SwissColors.SwissRed)
+        }
+
+        // Scrollable 3-band Swiss grid body
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+        ) {
+            // BAND 01: Score & PDF
+            SwissBandSection(
+                index = "01",
+                title = "楽譜・MIDI",
+                subtitle = "和声・拍基準の照合に使用（任意）"
+            ) {
+                ScoreBandContent(
+                    summary = state.scoreSummary,
+                    hasSampleAssets = state.hasSampleAssets,
+                    onPickScore = callbacks.onPickScore,
+                    onPickPdf = callbacks.onPickPdf,
+                    onClearScore = callbacks.onClearScore,
+                    onLoadSampleAssets = callbacks.onLoadSampleAssets
+                )
+            }
+
+            SwissHairlineDivider()
+
+            // BAND 02: Practice Audio & Live In-App Recorder
+            SwissBandSection(
+                index = "02",
+                title = "練習音源・録音",
+                subtitle = "音声ファイル読込、またはその場で録音"
+            ) {
+                AudioAndRecorderBandContent(
+                    audioSummary = state.audioSummary,
+                    recorder = state.recorder,
+                    onPickAudio = callbacks.onPickAudio,
+                    onClearAudio = callbacks.onClearAudio,
+                    onStartRecording = {
+                        if (state.recorder.hasPermission) {
+                            callbacks.onStartRecording()
+                        } else {
+                            callbacks.onRequestRecordPermission()
+                        }
+                    },
+                    onStopRecording = callbacks.onStopRecording
+                )
+            }
+
+            SwissHairlineDivider()
+
+            // BAND 03: Diagnostic Settings Strip
+            SwissBandSection(
+                index = "03",
+                title = "診断設定",
+                subtitle = "アカペラ純正律および解析モード"
+            ) {
+                SettingsBandContent(
+                    justIntonationTolerance = state.analysisConfig.justIntonationTolerance,
+                    plannedMode = plannedMode,
+                    hasScore = state.scoreSummary != null,
+                    onToggleJustIntonation = callbacks.onToggleJustIntonation
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
+        // Bottom pinned solid Ink action bar with Swiss Red CTA
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SwissColors.Ink)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = ClinicFormatters.analysisModeLabelJa(plannedMode),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = SwissColors.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = when {
+                        state.recorder.isRecording -> "録音停止後に解析できます"
+                        state.audioSummary == null -> "音源を選択または録音してください"
+                        else -> state.audioSummary.fileName
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SwissColors.Hairline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            SwissSolidButton(
+                text = "解析を開始",
+                onClick = callbacks.onStartAnalysis,
+                enabled = state.canStartAnalysis,
+                backgroundColor = SwissColors.SwissRed,
+                contentColor = SwissColors.White
+            )
+        }
+    }
+}
+
+@Composable
+private fun SwissBandSection(
+    index: String,
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        // Asymmetric left index column
+        Column(
+            modifier = Modifier.width(44.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = index,
+                style = MaterialTheme.typography.headlineSmall.tabular().copy(
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = SwissColors.Ink
+            )
+            Box(
+                modifier = Modifier
+                    .width(20.dp)
+                    .height(2.dp)
+                    .background(SwissColors.SwissRed)
+            )
+        }
+
+        // Right content column
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SwissColors.InkSecondary
+                )
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ScoreBandContent(
+    summary: ImportedScoreSummary?,
+    hasSampleAssets: Boolean,
+    onPickScore: () -> Unit,
+    onPickPdf: () -> Unit,
+    onClearScore: () -> Unit,
+    onLoadSampleAssets: () -> Unit
+) {
+    if (summary != null) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SwissColors.Hairline)
+                .background(SwissColors.NeutralSurface)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = summary.title.ifBlank { summary.fileName },
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "解除",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SwissColors.InkSecondary,
+                    modifier = Modifier
+                        .clickable(onClick = onClearScore)
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = summary.formatLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.White,
+                    modifier = Modifier
+                        .background(SwissColors.Ink)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+                Text(
+                    text = "${summary.partCount}パート / ${summary.measureCount}小節",
+                    style = MaterialTheme.typography.labelMedium.tabular(),
+                    color = SwissColors.Ink
+                )
+                summary.tempoBpm?.let { bpm ->
+                    Text(
+                        text = ClinicFormatters.formatBpm(bpm),
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        color = SwissColors.InkSecondary
+                    )
+                }
+            }
+            if (summary.hasPdf) {
+                Text(
+                    text = "PDF原譜 連携済",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.SwissRed
+                )
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        SwissOutlineButton(
+            text = "楽譜を選択",
+            onClick = onPickScore,
+            modifier = Modifier.weight(1f)
+        )
+        SwissOutlineButton(
+            text = "PDF原譜を追加",
+            onClick = onPickPdf,
+            modifier = Modifier.weight(1f)
+        )
+    }
+
+    Text(
+        text = "対応形式: .mxl / .musicxml / .mscz / .mid / .pdf",
+        style = MaterialTheme.typography.labelSmall,
+        color = SwissColors.InkMuted
+    )
+
+    if (hasSampleAssets) {
+        SwissOutlineButton(
+            text = "サンプル曲を読込",
+            onClick = onLoadSampleAssets,
+            accent = true
+        )
+    }
+}
+
+@Composable
+private fun AudioAndRecorderBandContent(
+    audioSummary: AudioSourceSummary?,
+    recorder: RecorderUiState,
+    onPickAudio: () -> Unit,
+    onClearAudio: () -> Unit,
+    onStartRecording: () -> Unit,
+    onStopRecording: () -> Unit
+) {
+    if (audioSummary != null && !recorder.isRecording) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SwissColors.Hairline)
+                .background(SwissColors.NeutralSurface)
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = audioSummary.fileName,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = ClinicFormatters.formatDurationSec(audioSummary.durationSec),
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        color = SwissColors.InkSecondary
+                    )
+                    if (audioSummary.isRecordedInApp) {
+                        Text(
+                            text = "アプリ内録音",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = SwissColors.SwissRed
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "解除",
+                style = MaterialTheme.typography.labelMedium,
+                color = SwissColors.InkSecondary,
+                modifier = Modifier
+                    .clickable(onClick = onClearAudio)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
+        }
+    }
+
+    SwissOutlineButton(
+        text = "音声ファイルを選択",
+        onClick = onPickAudio,
+        enabled = !recorder.isRecording,
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    // Integrated Swiss In-App Recorder Strip
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, if (recorder.isRecording) SwissColors.SwissRed else SwissColors.Hairline)
+            .background(SwissColors.NeutralSurface)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (recorder.isRecording) {
+                SwissSolidButton(
+                    text = "録音停止",
+                    onClick = onStopRecording,
+                    backgroundColor = SwissColors.SwissRed,
+                    contentColor = SwissColors.White,
+                    leadingIcon = { StopIcon(color = SwissColors.White, size = 12.dp) }
+                )
+            } else {
+                SwissOutlineButton(
+                    text = "録音開始",
+                    onClick = onStartRecording,
+                    accent = true,
+                    leadingIcon = { RecordDotIcon(color = SwissColors.SwissRed, size = 12.dp) }
+                )
+            }
+
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = ClinicFormatters.formatElapsedMs(recorder.elapsedMs),
+                    style = MaterialTheme.typography.titleMedium.tabular().copy(fontWeight = FontWeight.Bold),
+                    color = if (recorder.isRecording) SwissColors.SwissRed else SwissColors.Ink
+                )
+                Text(
+                    text = ClinicFormatters.formatDb(recorder.currentDb),
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = SwissColors.InkSecondary
+                )
+            }
+        }
+
+        // Live 1px Swiss waveform bars rendered on Compose Canvas
+        RecorderWaveformStrip(
+            peaks = recorder.waveformPeaks,
+            isRecording = recorder.isRecording,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+        )
+    }
+}
+
+@Composable
+private fun RecorderWaveformStrip(
+    peaks: List<Float>,
+    isRecording: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .background(SwissColors.White)
+            .border(1.dp, SwissColors.Hairline)
+    ) {
+        val midY = size.height * 0.5f
+        // Center hairline axis
+        drawLine(
+            color = SwissColors.Hairline,
+            start = Offset(0f, midY),
+            end = Offset(size.width, midY),
+            strokeWidth = 1.dp.toPx()
+        )
+
+        if (peaks.isEmpty()) return@Canvas
+
+        val barSpacing = 4.dp.toPx()
+        val maxBars = ((size.width - 8.dp.toPx()) / barSpacing).toInt().coerceAtLeast(1)
+        val visiblePeaks = if (peaks.size > maxBars) peaks.takeLast(maxBars) else peaks
+        val barColor = if (isRecording) SwissColors.SwissRed else SwissColors.Ink
+        val barStroke = 1.5.dp.toPx()
+        val maxHalfHeight = (size.height * 0.44f).coerceAtLeast(2f)
+
+        visiblePeaks.forEachIndexed { index, rawPeak ->
+            val peak = rawPeak.coerceIn(0f, 1f)
+            val x = 4.dp.toPx() + index * barSpacing
+            val halfH = (peak * maxHalfHeight).coerceAtLeast(1.dp.toPx())
+            drawLine(
+                color = barColor,
+                start = Offset(x, midY - halfH),
+                end = Offset(x, midY + halfH),
+                strokeWidth = barStroke
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsBandContent(
+    justIntonationTolerance: Boolean,
+    plannedMode: AnalysisMode,
+    hasScore: Boolean,
+    onToggleJustIntonation: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, SwissColors.Hairline)
+            .background(SwissColors.NeutralSurface)
+            .clickable { onToggleJustIntonation(!justIntonationTolerance) }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = "純正律トレランス（3度・7度 +5¢許容）",
+                style = MaterialTheme.typography.titleSmall.tabular(),
+                color = SwissColors.Ink
+            )
+            Text(
+                text = "長3度・短7度の純正響きによる自然な補正を許容",
+                style = MaterialTheme.typography.labelSmall,
+                color = SwissColors.InkSecondary
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        // Crisp architectural ON/OFF switch box
+        Box(
+            modifier = Modifier
+                .width(52.dp)
+                .height(28.dp)
+                .background(if (justIntonationTolerance) SwissColors.Ink else SwissColors.White)
+                .border(1.dp, SwissColors.Ink),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (justIntonationTolerance) "ON" else "OFF",
+                style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                color = if (justIntonationTolerance) SwissColors.White else SwissColors.Ink
+            )
+        }
+    }
+
+    if (!hasScore) {
+        Text(
+            text = "楽譜未指定のため「${ClinicFormatters.analysisModeLabelJa(plannedMode)}」としてテンポ揺れ・音程ドリフトを自動検出します。",
+            style = MaterialTheme.typography.bodySmall,
+            color = SwissColors.InkSecondary
+        )
+    }
+}
