@@ -258,8 +258,8 @@ class RhythmDeviationDetector {
                 val wEnd = min(nextBound, anchor + SPREAD_HALF_WINDOW_SEC)
                 val spreadMs = measureOdfSpreadMs(odf, onsetResult.hopSec, wStart, wEnd, minSpreadPeak)
 
-                if (spreadMs != null && spreadMs >= SPREAD_WARN_MS) {
-                    val severity = if (spreadMs >= SPREAD_CRIT_MS) {
+                if (spreadMs != null && spreadMs >= config.spreadWarnMs) {
+                    val severity = if (spreadMs >= config.spreadCritMs) {
                         IssueSeverity.CRITICAL
                     } else {
                         IssueSeverity.WARNING

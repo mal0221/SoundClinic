@@ -282,6 +282,8 @@ class ModelInvariantsAndEqualityTest {
         assertTrue(defaultCfg.justIntonationTolerance)
         assertEquals(22.0, defaultCfg.harmonyWarnCents, 1e-9)
         assertEquals(35.0, defaultCfg.harmonyCritCents, 1e-9)
+        assertEquals(50.0, defaultCfg.spreadWarnMs, 1e-9)
+        assertEquals(80.0, defaultCfg.spreadCritMs, 1e-9)
 
         assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(harmonyWarnCents = 0.0) }
         assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(harmonyWarnCents = 35.0, harmonyCritCents = 35.0) }
@@ -289,6 +291,45 @@ class ModelInvariantsAndEqualityTest {
         assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(rhythmWarnMs = -5.0) }
         assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(rhythmWarnMs = 80.0, rhythmCritMs = 80.0) }
         assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(tempoDriftWarnPct = 9.0, tempoDriftCritPct = 8.0) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(spreadWarnMs = 0.0) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(spreadWarnMs = -10.0) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(spreadWarnMs = 80.0, spreadCritMs = 80.0) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(spreadWarnMs = 95.0, spreadCritMs = 80.0) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(spreadWarnMs = Double.NaN) }
+        assertThrows(IllegalArgumentException::class.java) { AnalysisConfig(spreadCritMs = Double.POSITIVE_INFINITY) }
+    }
+
+    @Test
+    fun `AnalysisConfig fromSensitivity produces strictly ordered presets`() {
+        val strict = AnalysisConfig.fromSensitivity(AnalysisSensitivity.STRICT, justIntonationTolerance = false)
+        assertEquals(false, strict.justIntonationTolerance)
+        assertEquals(18.0, strict.harmonyWarnCents, 1e-9)
+        assertEquals(28.0, strict.harmonyCritCents, 1e-9)
+        assertEquals(35.0, strict.rhythmWarnMs, 1e-9)
+        assertEquals(65.0, strict.rhythmCritMs, 1e-9)
+        assertEquals(3.0, strict.tempoDriftWarnPct, 1e-9)
+        assertEquals(6.0, strict.tempoDriftCritPct, 1e-9)
+        assertEquals(42.0, strict.spreadWarnMs, 1e-9)
+        assertEquals(70.0, strict.spreadCritMs, 1e-9)
+
+        val standard = AnalysisConfig.fromSensitivity(AnalysisSensitivity.STANDARD)
+        assertEquals(AnalysisConfig(), standard)
+        assertTrue(standard.justIntonationTolerance)
+
+        val rehearsal = AnalysisConfig.fromSensitivity(AnalysisSensitivity.REHEARSAL, justIntonationTolerance = true)
+        assertEquals(28.0, rehearsal.harmonyWarnCents, 1e-9)
+        assertEquals(42.0, rehearsal.harmonyCritCents, 1e-9)
+        assertEquals(60.0, rehearsal.rhythmWarnMs, 1e-9)
+        assertEquals(100.0, rehearsal.rhythmCritMs, 1e-9)
+        assertEquals(5.5, rehearsal.tempoDriftWarnPct, 1e-9)
+        assertEquals(10.0, rehearsal.tempoDriftCritPct, 1e-9)
+        assertEquals(75.0, rehearsal.spreadWarnMs, 1e-9)
+        assertEquals(115.0, rehearsal.spreadCritMs, 1e-9)
+
+        assertTrue(strict.harmonyWarnCents < standard.harmonyWarnCents && standard.harmonyWarnCents < rehearsal.harmonyWarnCents)
+        assertTrue(strict.rhythmWarnMs < standard.rhythmWarnMs && standard.rhythmWarnMs < rehearsal.rhythmWarnMs)
+        assertTrue(strict.tempoDriftWarnPct < standard.tempoDriftWarnPct && standard.tempoDriftWarnPct < rehearsal.tempoDriftWarnPct)
+        assertTrue(strict.spreadWarnMs < standard.spreadWarnMs && standard.spreadWarnMs < rehearsal.spreadWarnMs)
     }
 
     @Test
@@ -340,6 +381,7 @@ class ModelInvariantsAndEqualityTest {
         assertEquals(4, AttributionConfidence.entries.size)
         assertEquals(5, AnalysisStage.entries.size)
         assertEquals(3, AnalysisMode.entries.size)
+        assertEquals(3, AnalysisSensitivity.entries.size)
     }
 
     @Test

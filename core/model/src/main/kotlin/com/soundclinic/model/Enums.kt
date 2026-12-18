@@ -58,3 +58,10 @@ enum class AnalysisMode {
     AUDIO_ONLY_WITH_PDF,
     AUDIO_ONLY
 }
+
+/** Diagnostic sensitivity preset controlling harmony, rhythm, tempo drift, and spread thresholds. */
+enum class AnalysisSensitivity {
+    STRICT,
+    STANDARD,
+    REHEARSAL
+}

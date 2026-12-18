@@ -156,7 +156,9 @@ data class AnalysisConfig(
     val rhythmWarnMs: Double = 45.0,
     val rhythmCritMs: Double = 80.0,
     val tempoDriftWarnPct: Double = 4.0,
-    val tempoDriftCritPct: Double = 8.0
+    val tempoDriftCritPct: Double = 8.0,
+    val spreadWarnMs: Double = 50.0,
+    val spreadCritMs: Double = 80.0
 ) {
     init {
         require(harmonyWarnCents.isFinite() && harmonyCritCents.isFinite()) {
@@ -176,6 +178,56 @@ data class AnalysisConfig(
         }
         require(tempoDriftWarnPct > 0.0 && tempoDriftWarnPct < tempoDriftCritPct) {
             "Expected 0 < tempoDriftWarnPct ($tempoDriftWarnPct) < tempoDriftCritPct ($tempoDriftCritPct)"
+        }
+        require(spreadWarnMs.isFinite() && spreadCritMs.isFinite()) {
+            "Spread thresholds must be finite"
+        }
+        require(spreadWarnMs > 0.0 && spreadWarnMs < spreadCritMs) {
+            "Expected 0 < spreadWarnMs ($spreadWarnMs) < spreadCritMs ($spreadCritMs)"
+        }
+    }
+
+    companion object {
+        /**
+         * Builds an [AnalysisConfig] calibrated for the requested [AnalysisSensitivity] preset.
+         */
+        fun fromSensitivity(
+            sensitivity: AnalysisSensitivity,
+            justIntonationTolerance: Boolean = true
+        ): AnalysisConfig = when (sensitivity) {
+            AnalysisSensitivity.STRICT -> AnalysisConfig(
+                justIntonationTolerance = justIntonationTolerance,
+                harmonyWarnCents = 18.0,
+                harmonyCritCents = 28.0,
+                rhythmWarnMs = 35.0,
+                rhythmCritMs = 65.0,
+                tempoDriftWarnPct = 3.0,
+                tempoDriftCritPct = 6.0,
+                spreadWarnMs = 42.0,
+                spreadCritMs = 70.0
+            )
+            AnalysisSensitivity.STANDARD -> AnalysisConfig(
+                justIntonationTolerance = justIntonationTolerance,
+                harmonyWarnCents = 22.0,
+                harmonyCritCents = 35.0,
+                rhythmWarnMs = 45.0,
+                rhythmCritMs = 80.0,
+                tempoDriftWarnPct = 4.0,
+                tempoDriftCritPct = 8.0,
+                spreadWarnMs = 50.0,
+                spreadCritMs = 80.0
+            )
+            AnalysisSensitivity.REHEARSAL -> AnalysisConfig(
+                justIntonationTolerance = justIntonationTolerance,
+                harmonyWarnCents = 28.0,
+                harmonyCritCents = 42.0,
+                rhythmWarnMs = 60.0,
+                rhythmCritMs = 100.0,
+                tempoDriftWarnPct = 5.5,
+                tempoDriftCritPct = 10.0,
+                spreadWarnMs = 75.0,
+                spreadCritMs = 115.0
+            )
         }
     }
 }

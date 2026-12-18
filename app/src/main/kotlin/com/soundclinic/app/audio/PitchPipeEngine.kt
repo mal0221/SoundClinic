@@ -7,11 +7,14 @@ import com.soundclinic.model.MusicTheoryUtil
 import com.soundclinic.model.ScoreDocument
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +32,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Snapshot of [PitchPipeEngine] sounding state.
@@ -114,6 +119,176 @@ class PitchPipeEngine(
         synchronized(controlLock) {
             stopInternalLocked()
             _state.value = PitchPipeState()
+        }
+    }
+
+    /**
+     * Plays a crisp [beats]-beat count-in metronome at [bpm] (`40..240`, fallback `120`),
+     * invoking [onBeat] synchronously with `1..beats` at each beat.
+     *
+     * Cleanly cancellable via coroutine cancellation (stops and releases [AudioTrack] immediately).
+     * Returns `true` if all beats completed naturally, or `false` if interrupted/released.
+     */
+    suspend fun playCountIn(
+        bpm: Double,
+        beats: Int = DEFAULT_COUNT_IN_BEATS,
+        onBeat: (Int) -> Unit
+    ): Boolean {
+        val safeBpm = if (bpm.isFinite()) bpm.coerceIn(MIN_BPM, MAX_BPM) else DEFAULT_BPM
+        val safeBeats = beats.coerceIn(MIN_COUNT_IN_BEATS, MAX_COUNT_IN_BEATS)
+
+        val sessionId = synchronized(controlLock) {
+            if (isReleased.get()) return false
+            stopInternalLocked()
+            _state.value = PitchPipeState()
+            sessionCounter.incrementAndGet()
+        }
+
+        return withContext(Dispatchers.Default) {
+            playbackMutex.withLock {
+                if (isReleased.get() || sessionCounter.get() != sessionId) {
+                    return@withLock false
+                }
+                val beatIntervalSec = 60.0 / safeBpm
+                val beatIntervalNs = (beatIntervalSec * 1_000_000_000.0).roundToLong().coerceAtLeast(1_000_000L)
+                val beatSamples = (beatIntervalSec * DEFAULT_SAMPLE_RATE.toDouble()).roundToInt().coerceAtLeast(1)
+                val accentClick = synthesizeClick(accented = true, sampleRate = DEFAULT_SAMPLE_RATE)
+                val normalClick = synthesizeClick(accented = false, sampleRate = DEFAULT_SAMPLE_RATE)
+                val chunkFrames = (DEFAULT_SAMPLE_RATE * CHUNK_DURATION_MS / 1000).coerceAtLeast(128)
+                val silenceChunk = FloatArray(chunkFrames)
+
+                var audioTrack: AudioTrack? = null
+                var completedNaturally = false
+                var hadError = false
+
+                try {
+                    val minBufferBytes = runCatching {
+                        AudioTrack.getMinBufferSize(
+                            DEFAULT_SAMPLE_RATE,
+                            AudioFormat.CHANNEL_OUT_MONO,
+                            AudioFormat.ENCODING_PCM_FLOAT
+                        )
+                    }.getOrDefault(-1)
+
+                    if (minBufferBytes > 0) {
+                        val bufferBytes = maxOf(minBufferBytes, chunkFrames * FLOAT_SAMPLE_BYTES.toInt() * 3)
+                        val builtTrack = runCatching {
+                            AudioTrack.Builder()
+                                .setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                        .build()
+                                )
+                                .setAudioFormat(
+                                    AudioFormat.Builder()
+                                        .setSampleRate(DEFAULT_SAMPLE_RATE)
+                                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                        .build()
+                                )
+                                .setBufferSizeInBytes(bufferBytes)
+                                .setTransferMode(AudioTrack.MODE_STREAM)
+                                .build()
+                        }.getOrNull()
+
+                        if (builtTrack != null && builtTrack.state == AudioTrack.STATE_INITIALIZED) {
+                            val registered = synchronized(trackLock) {
+                                if (sessionCounter.get() != sessionId || isReleased.get()) {
+                                    runCatching { builtTrack.release() }
+                                    false
+                                } else {
+                                    activeTrack = builtTrack
+                                    audioTrack = builtTrack
+                                    true
+                                }
+                            }
+                            if (!registered) return@withLock false
+                            builtTrack.play()
+                        } else if (builtTrack != null) {
+                            runCatching { builtTrack.release() }
+                        }
+                    }
+
+                    val startNs = System.nanoTime()
+                    for (beat in 1..safeBeats) {
+                        coroutineContext.ensureActive()
+                        if (isReleased.get() || sessionCounter.get() != sessionId) {
+                            return@withLock false
+                        }
+
+                        val beatStartNs = startNs + (beat - 1L) * beatIntervalNs
+                        val leadWaitMs = (beatStartNs - System.nanoTime()) / 1_000_000L
+                        if (leadWaitMs > 0L) {
+                            delay(leadWaitMs)
+                        }
+
+                        coroutineContext.ensureActive()
+                        if (isReleased.get() || sessionCounter.get() != sessionId) {
+                            return@withLock false
+                        }
+                        onBeat(beat)
+
+                        val track = audioTrack
+                        if (track != null) {
+                            val click = if (beat == 1) accentClick else normalClick
+                            val clickLen = min(click.size, beatSamples)
+                            var offset = 0
+                            while (offset < clickLen) {
+                                coroutineContext.ensureActive()
+                                if (isReleased.get() || sessionCounter.get() != sessionId) {
+                                    return@withLock false
+                                }
+                                val toWrite = min(chunkFrames, clickLen - offset)
+                                val written = track.write(click, offset, toWrite, AudioTrack.WRITE_BLOCKING)
+                                if (written <= 0) break
+                                offset += written
+                            }
+
+                            var silenceRemaining = (beatSamples - clickLen).coerceAtLeast(0)
+                            while (silenceRemaining > 0) {
+                                coroutineContext.ensureActive()
+                                if (isReleased.get() || sessionCounter.get() != sessionId) {
+                                    return@withLock false
+                                }
+                                val toWrite = min(silenceChunk.size, silenceRemaining)
+                                val written = track.write(silenceChunk, 0, toWrite, AudioTrack.WRITE_BLOCKING)
+                                if (written <= 0) break
+                                silenceRemaining -= written
+                            }
+                        }
+
+                        val beatEndNs = startNs + beat.toLong() * beatIntervalNs
+                        val tailWaitMs = (beatEndNs - System.nanoTime()) / 1_000_000L
+                        if (tailWaitMs > 0L) {
+                            delay(tailWaitMs)
+                        }
+                    }
+
+                    completedNaturally = !isReleased.get() && sessionCounter.get() == sessionId
+                    completedNaturally
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    hadError = true
+                    false
+                } finally {
+                    val track = audioTrack
+                    if (track != null) {
+                        synchronized(trackLock) {
+                            if (activeTrack === track) {
+                                activeTrack = null
+                            }
+                            if (!hadError && completedNaturally && sessionCounter.get() == sessionId && !isReleased.get()) {
+                                stopTrackWithoutFlushLocked(track)
+                            } else {
+                                pauseAndFlushTrackLocked(track)
+                            }
+                            runCatching { track.release() }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -305,10 +480,23 @@ class PitchPipeEngine(
     companion object {
         const val DEFAULT_SAMPLE_RATE: Int = 22_050
         const val DEFAULT_DURATION_SEC: Double = 2.0
+        const val DEFAULT_BPM: Double = 120.0
+        const val MIN_BPM: Double = 40.0
+        const val MAX_BPM: Double = 240.0
+        const val DEFAULT_COUNT_IN_BEATS: Int = 4
+        const val MIN_COUNT_IN_BEATS: Int = 1
+        const val MAX_COUNT_IN_BEATS: Int = 8
 
         private const val MIN_DURATION_SEC: Double = 0.05
         private const val MAX_DURATION_SEC: Double = 30.0
         private const val MAX_PEAK_AMPLITUDE: Double = 0.80
+        private const val UNACCENTED_CLICK_PEAK: Double = 0.60
+        private const val CLICK_DURATION_SEC: Double = 0.035 // 35 ms crisp woodblock click
+        private const val CLICK_ACCENT_FREQ_HZ: Double = 1200.0
+        private const val CLICK_NORMAL_FREQ_HZ: Double = 880.0
+        private const val CLICK_ATTACK_SEC: Double = 0.0015 // 1.5 ms anti-pop attack
+        private const val CLICK_DECAY_TAU_SEC: Double = 0.008 // 8 ms exponential decay
+        private const val CLICK_RELEASE_SEC: Double = 0.003 // 3 ms clean tail fade
         private const val ATTACK_SEC: Double = 0.020 // 20 ms smooth vocal attack
         private const val RELEASE_SEC: Double = 0.080 // 80 ms smooth release
         private const val CHUNK_DURATION_MS: Int = 15
@@ -408,6 +596,74 @@ class PitchPipeEngine(
             if (peakAbs <= 1e-12) return out
 
             val scale = MAX_PEAK_AMPLITUDE / peakAbs
+            val limit = MAX_PEAK_AMPLITUDE.toFloat()
+            for (i in 0 until totalSamples) {
+                val scaled = (mix[i] * scale).toFloat()
+                out[i] = if (scaled.isFinite()) scaled.coerceIn(-limit, limit) else 0f
+            }
+            return out
+        }
+
+        /**
+         * Pure Kotlin crisp 35 ms metronome woodblock/sine-burst click synthesizer.
+         *
+         * Renders a `1200 Hz` accented beat-1 click or `880 Hz` unaccented click with exponential
+         * decay, strict DC removal, finite samples, and peak amplitude `<= 0.80f`.
+         */
+        fun synthesizeClick(
+            accented: Boolean,
+            sampleRate: Int = DEFAULT_SAMPLE_RATE
+        ): FloatArray {
+            require(sampleRate > 0) { "sampleRate must be > 0, was $sampleRate" }
+
+            val totalSamples = (CLICK_DURATION_SEC * sampleRate.toDouble()).roundToInt().coerceAtLeast(1)
+            val mix = DoubleArray(totalSamples)
+            val f0 = if (accented) CLICK_ACCENT_FREQ_HZ else CLICK_NORMAL_FREQ_HZ
+            val nyquistLimitHz = sampleRate * 0.45
+            val twoPi = 2.0 * PI
+            val attackSamples = min(CLICK_ATTACK_SEC * sampleRate.toDouble(), totalSamples * 0.15).coerceAtLeast(1.0)
+            val releaseSamples = min(CLICK_RELEASE_SEC * sampleRate.toDouble(), totalSamples * 0.2).coerceAtLeast(1.0)
+            val includeOvertone = f0 * 2.0 < nyquistLimitHz
+
+            for (i in 0 until totalSamples) {
+                val t = i.toDouble() / sampleRate.toDouble()
+                val attackEnv = if (i < attackSamples) {
+                    0.5 * (1.0 - cos(PI * i.toDouble() / attackSamples))
+                } else {
+                    1.0
+                }
+                val remaining = (totalSamples - 1 - i).toDouble()
+                val releaseEnv = if (remaining < releaseSamples) {
+                    0.5 * (1.0 - cos(PI * remaining / releaseSamples))
+                } else {
+                    1.0
+                }
+                val decayEnv = exp(-t / CLICK_DECAY_TAU_SEC)
+                var sample = sin(twoPi * f0 * t)
+                if (includeOvertone) {
+                    sample += 0.25 * sin(twoPi * (f0 * 2.0) * t)
+                }
+                mix[i] = sample * attackEnv * decayEnv * releaseEnv
+            }
+
+            // Strict DC removal and peak normalization <= 0.80f.
+            var sum = 0.0
+            for (v in mix) sum += v
+            val mean = sum / totalSamples.toDouble()
+
+            var peakAbs = 0.0
+            for (i in 0 until totalSamples) {
+                val centered = mix[i] - mean
+                mix[i] = centered
+                val a = abs(centered)
+                if (a > peakAbs) peakAbs = a
+            }
+
+            val out = FloatArray(totalSamples)
+            if (peakAbs <= 1e-12) return out
+
+            val targetPeak = if (accented) MAX_PEAK_AMPLITUDE else UNACCENTED_CLICK_PEAK
+            val scale = targetPeak / peakAbs
             val limit = MAX_PEAK_AMPLITUDE.toFloat()
             for (i in 0 until totalSamples) {
                 val scaled = (mix[i] * scale).toFloat()

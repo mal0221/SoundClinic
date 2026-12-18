@@ -6,6 +6,7 @@ import com.soundclinic.app.data.TakeComparisonSummary
 import com.soundclinic.model.AnalysisConfig
 import com.soundclinic.model.AnalysisProgress
 import com.soundclinic.model.AnalysisReport
+import com.soundclinic.model.AnalysisSensitivity
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.ScoreDocument
 
@@ -54,7 +55,10 @@ data class RecorderUiState(
     val elapsedMs: Long = 0L,
     val currentDb: Float = -60f,
     val waveformPeaks: List<Float> = emptyList(),
-    val hasPermission: Boolean = false
+    val hasPermission: Boolean = false,
+    val detectedMidiPitch: Int? = null,
+    val detectedCentsOffset: Double? = null,
+    val detectedFreqHz: Double? = null
 )
 
 /** Live state of the built-in Swiss vocal pitch pipe & opening-chord sounder. */
@@ -83,6 +87,9 @@ data class ClinicUiState(
     val audioSummary: AudioSourceSummary? = null,
     val recorder: RecorderUiState = RecorderUiState(),
     val pitchPipe: PitchPipeUiState = PitchPipeUiState(),
+    val countInEnabled: Boolean = false,
+    val countInBeat: Int? = null,
+    val analysisSensitivity: AnalysisSensitivity = AnalysisSensitivity.STANDARD,
     val analysisConfig: AnalysisConfig = AnalysisConfig(),
     val analysisProgress: AnalysisProgress? = null,
     val report: AnalysisReport? = null,
@@ -102,7 +109,7 @@ data class ClinicUiState(
 ) {
     /** True when the user can launch diagnostic analysis from the Home screen. */
     val canStartAnalysis: Boolean
-        get() = audioSummary != null && !recorder.isRecording
+        get() = audioSummary != null && !recorder.isRecording && countInBeat == null
 }
 
 /**
@@ -118,6 +125,8 @@ data class ClinicUiCallbacks(
     val onStartRecording: () -> Unit = {},
     val onStopRecording: () -> Unit = {},
     val onRequestRecordPermission: () -> Unit = {},
+    val onToggleCountIn: (Boolean) -> Unit = {},
+    val onSelectSensitivity: (AnalysisSensitivity) -> Unit = {},
     val onToggleJustIntonation: (Boolean) -> Unit = {},
     val onStartAnalysis: () -> Unit = {},
     val onCancelAnalysis: () -> Unit = {},

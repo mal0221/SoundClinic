@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,7 +50,9 @@ import com.soundclinic.app.ui.state.RecorderUiState
 import com.soundclinic.app.ui.theme.SwissColors
 import com.soundclinic.app.ui.theme.tabular
 import com.soundclinic.model.AnalysisMode
+import com.soundclinic.model.AnalysisSensitivity
 import com.soundclinic.model.MusicTheoryUtil
+import kotlin.math.abs
 
 /**
  * Swiss International Typographic Style Home screen with 4 asymmetric architectural bands:
@@ -149,6 +152,10 @@ fun HomeScreen(
                     recorder = state.recorder,
                     pitchPipe = state.pitchPipe,
                     hasLoadedScore = state.scoreDocument != null,
+                    countInEnabled = state.countInEnabled,
+                    countInBeat = state.countInBeat,
+                    targetTempoBpm = state.scoreDocument?.measures?.firstOrNull()?.tempoBpm
+                        ?: state.scoreSummary?.tempoBpm,
                     onPickAudio = callbacks.onPickAudio,
                     onClearAudio = callbacks.onClearAudio,
                     onStartRecording = {
@@ -159,6 +166,7 @@ fun HomeScreen(
                         }
                     },
                     onStopRecording = callbacks.onStopRecording,
+                    onToggleCountIn = callbacks.onToggleCountIn,
                     onPlayPitchPipeNote = callbacks.onPlayPitchPipeNote,
                     onPlayOpeningChord = callbacks.onPlayOpeningChord,
                     onStopPitchPipe = callbacks.onStopPitchPipe
@@ -174,9 +182,11 @@ fun HomeScreen(
                 subtitle = "アカペラ純正律および解析モード"
             ) {
                 SettingsBandContent(
+                    analysisSensitivity = state.analysisSensitivity,
                     justIntonationTolerance = state.analysisConfig.justIntonationTolerance,
                     plannedMode = plannedMode,
                     hasScore = state.scoreSummary != null,
+                    onSelectSensitivity = callbacks.onSelectSensitivity,
                     onToggleJustIntonation = callbacks.onToggleJustIntonation
                 )
             }
@@ -222,6 +232,7 @@ fun HomeScreen(
                 )
                 Text(
                     text = when {
+                        state.countInBeat != null -> "カウントイン中（${state.countInBeat} / 4）"
                         state.recorder.isRecording -> "録音停止後に解析できます"
                         state.audioSummary == null -> "音源を選択または録音してください"
                         else -> state.audioSummary.fileName
@@ -419,15 +430,22 @@ private fun AudioAndRecorderBandContent(
     recorder: RecorderUiState,
     pitchPipe: PitchPipeUiState,
     hasLoadedScore: Boolean,
+    countInEnabled: Boolean,
+    countInBeat: Int?,
+    targetTempoBpm: Double?,
     onPickAudio: () -> Unit,
     onClearAudio: () -> Unit,
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
+    onToggleCountIn: (Boolean) -> Unit,
     onPlayPitchPipeNote: (Int) -> Unit,
     onPlayOpeningChord: () -> Unit,
     onStopPitchPipe: () -> Unit
 ) {
-    if (audioSummary != null && !recorder.isRecording) {
+    val isCountingIn = countInBeat != null
+    val isRecorderBusy = recorder.isRecording || isCountingIn
+
+    if (audioSummary != null && !isRecorderBusy) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -477,7 +495,7 @@ private fun AudioAndRecorderBandContent(
     SwissOutlineButton(
         text = "音声ファイルを選択",
         onClick = onPickAudio,
-        enabled = !recorder.isRecording,
+        enabled = !isRecorderBusy,
         modifier = Modifier.fillMaxWidth()
     )
 
@@ -485,7 +503,7 @@ private fun AudioAndRecorderBandContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, if (recorder.isRecording) SwissColors.SwissRed else SwissColors.Hairline)
+            .border(1.dp, if (isRecorderBusy) SwissColors.SwissRed else SwissColors.Hairline)
             .background(SwissColors.NeutralSurface)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -495,34 +513,128 @@ private fun AudioAndRecorderBandContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            if (recorder.isRecording) {
-                SwissSolidButton(
-                    text = "録音停止",
-                    onClick = onStopRecording,
-                    backgroundColor = SwissColors.SwissRed,
-                    contentColor = SwissColors.White,
-                    leadingIcon = { StopIcon(color = SwissColors.White, size = 12.dp) }
-                )
-            } else {
-                SwissOutlineButton(
-                    text = "録音開始",
-                    onClick = onStartRecording,
-                    accent = true,
-                    leadingIcon = { RecordDotIcon(color = SwissColors.SwissRed, size = 12.dp) }
-                )
+            when {
+                isCountingIn -> {
+                    SwissSolidButton(
+                        text = "カウントイン $countInBeat / 4 ・ キャンセル",
+                        onClick = onStopRecording,
+                        backgroundColor = SwissColors.SwissRed,
+                        contentColor = SwissColors.White
+                    )
+                }
+                recorder.isRecording -> {
+                    SwissSolidButton(
+                        text = "録音停止",
+                        onClick = onStopRecording,
+                        backgroundColor = SwissColors.SwissRed,
+                        contentColor = SwissColors.White,
+                        leadingIcon = { StopIcon(color = SwissColors.White, size = 12.dp) }
+                    )
+                }
+                else -> {
+                    SwissOutlineButton(
+                        text = "録音開始",
+                        onClick = onStartRecording,
+                        accent = true,
+                        leadingIcon = { RecordDotIcon(color = SwissColors.SwissRed, size = 12.dp) }
+                    )
+                }
             }
 
-            Column(horizontalAlignment = Alignment.End) {
+            if (!isCountingIn) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = ClinicFormatters.formatElapsedMs(recorder.elapsedMs),
+                        style = MaterialTheme.typography.titleMedium.tabular().copy(fontWeight = FontWeight.Bold),
+                        color = if (recorder.isRecording) SwissColors.SwissRed else SwissColors.Ink
+                    )
+                    Text(
+                        text = ClinicFormatters.formatDb(recorder.currentDb),
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = SwissColors.InkSecondary
+                    )
+                }
+            }
+        }
+
+        // Compact Swiss 4-beat count-in toggle & live beat indicator
+        if (isCountingIn) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, SwissColors.SwissRed)
+                    .background(SwissColors.White)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val bpmLabel = ClinicFormatters.formatBpm(targetTempoBpm ?: 120.0)
                 Text(
-                    text = ClinicFormatters.formatElapsedMs(recorder.elapsedMs),
-                    style = MaterialTheme.typography.titleMedium.tabular().copy(fontWeight = FontWeight.Bold),
-                    color = if (recorder.isRecording) SwissColors.SwissRed else SwissColors.Ink
+                    text = bpmLabel,
+                    style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink
                 )
-                Text(
-                    text = ClinicFormatters.formatDb(recorder.currentDb),
-                    style = MaterialTheme.typography.labelSmall.tabular(),
-                    color = SwissColors.InkSecondary
-                )
+                for (beat in 1..4) {
+                    val active = beat == countInBeat
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(22.dp)
+                            .background(if (active) SwissColors.SwissRed else SwissColors.NeutralSurface)
+                            .border(1.dp, if (active) SwissColors.SwissRed else SwissColors.Hairline),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = beat.toString(),
+                            style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                            color = if (active) SwissColors.White else SwissColors.InkMuted
+                        )
+                    }
+                }
+            }
+        } else if (!recorder.isRecording) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, SwissColors.Hairline)
+                    .background(SwissColors.White)
+                    .clickable { onToggleCountIn(!countInEnabled) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "4拍カウントイン",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = SwissColors.Ink,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = targetTempoBpm?.let { ClinicFormatters.formatBpm(it) } ?: "120 BPM",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = if (targetTempoBpm != null) SwissColors.Ink else SwissColors.InkMuted,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(22.dp)
+                        .background(if (countInEnabled) SwissColors.Ink else SwissColors.White)
+                        .border(1.dp, SwissColors.Ink),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (countInEnabled) "ON" else "OFF",
+                        style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                        color = if (countInEnabled) SwissColors.White else SwissColors.Ink
+                    )
+                }
             }
         }
 
@@ -534,13 +646,21 @@ private fun AudioAndRecorderBandContent(
                 .fillMaxWidth()
                 .height(36.dp)
         )
+
+        // Real-time chromatic pitch tuner strip during active recording
+        if (recorder.isRecording) {
+            LiveChromaticTunerStrip(
+                midiPitch = recorder.detectedMidiPitch,
+                centsOffset = recorder.detectedCentsOffset
+            )
+        }
     }
 
     // Swiss Vocal Pitch Pipe & Opening-Chord Sounder Strip
     SwissPitchPipeStrip(
         pitchPipe = pitchPipe,
         hasLoadedScore = hasLoadedScore,
-        enabled = !recorder.isRecording,
+        enabled = !isRecorderBusy,
         onPlayNote = onPlayPitchPipeNote,
         onPlayOpeningChord = onPlayOpeningChord,
         onStop = onStopPitchPipe
@@ -787,12 +907,175 @@ private fun RecorderWaveformStrip(
 }
 
 @Composable
+private fun LiveChromaticTunerStrip(
+    midiPitch: Int?,
+    centsOffset: Double?,
+    modifier: Modifier = Modifier
+) {
+    val validCents = centsOffset?.takeIf { it.isFinite() }
+    val validMidi = midiPitch?.takeIf { it in 0..127 }
+    val hasReading = validMidi != null && validCents != null
+    val isInTune = hasReading && abs(validCents!!) <= 15.0
+    val accentColor = when {
+        !hasReading -> SwissColors.InkMuted
+        isInTune -> SwissColors.Ink
+        else -> SwissColors.SwissRed
+    }
+    val readoutText = if (hasReading) {
+        val noteName = MusicTheoryUtil.midiToNoteName(validMidi!!, preferFlats = true)
+        "$noteName ${ClinicFormatters.formatCents(validCents!!)}"
+    } else {
+        "--"
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, SwissColors.Hairline)
+            .background(SwissColors.White)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "検出音高:",
+            style = MaterialTheme.typography.labelSmall,
+            color = SwissColors.InkSecondary,
+            maxLines = 1
+        )
+        Text(
+            text = readoutText,
+            style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
+            color = accentColor,
+            maxLines = 1,
+            modifier = Modifier.width(68.dp)
+        )
+        Canvas(
+            modifier = Modifier
+                .weight(1f)
+                .height(14.dp)
+                .background(SwissColors.NeutralSurface)
+                .border(1.dp, SwissColors.Hairline)
+        ) {
+            val midX = size.width * 0.5f
+            val h = size.height
+            // Subtle ±15¢ in-tune reference ticks
+            val tolOffset = (15f / 50f) * (size.width * 0.5f)
+            drawLine(
+                color = SwissColors.Hairline,
+                start = Offset(midX - tolOffset, 0f),
+                end = Offset(midX - tolOffset, h),
+                strokeWidth = 1.dp.toPx()
+            )
+            drawLine(
+                color = SwissColors.Hairline,
+                start = Offset(midX + tolOffset, 0f),
+                end = Offset(midX + tolOffset, h),
+                strokeWidth = 1.dp.toPx()
+            )
+            // Center 0¢ hairline axis
+            drawLine(
+                color = SwissColors.Ink,
+                start = Offset(midX, 0f),
+                end = Offset(midX, h),
+                strokeWidth = 1.dp.toPx()
+            )
+
+            if (hasReading) {
+                val clampedNorm = (validCents!!.toFloat() / 50f).coerceIn(-1f, 1f)
+                val targetX = midX + clampedNorm * (size.width * 0.5f - 2.dp.toPx())
+                val barLeft = minOf(midX, targetX)
+                val barWidth = abs(targetX - midX).coerceAtLeast(2.dp.toPx())
+                val barColor = if (isInTune) SwissColors.Ink else SwissColors.SwissRed
+                drawRect(
+                    color = barColor,
+                    topLeft = Offset(barLeft, 2.dp.toPx()),
+                    size = Size(barWidth, (h - 4.dp.toPx()).coerceAtLeast(2f))
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsBandContent(
+    analysisSensitivity: AnalysisSensitivity,
     justIntonationTolerance: Boolean,
     plannedMode: AnalysisMode,
     hasScore: Boolean,
+    onSelectSensitivity: (AnalysisSensitivity) -> Unit,
     onToggleJustIntonation: (Boolean) -> Unit
 ) {
+    // 3-segment Swiss Analysis Sensitivity selector
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, SwissColors.Hairline)
+            .background(SwissColors.NeutralSurface)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "診断感度",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = SwissColors.Ink
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SwissColors.Ink)
+                .background(SwissColors.White)
+        ) {
+            val presets = listOf(
+                AnalysisSensitivity.STRICT to "厳格",
+                AnalysisSensitivity.STANDARD to "標準",
+                AnalysisSensitivity.REHEARSAL to "実践"
+            )
+            presets.forEachIndexed { idx, (preset, label) ->
+                if (idx > 0) {
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(32.dp)
+                            .background(SwissColors.Ink)
+                    )
+                }
+                val selected = analysisSensitivity == preset
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(32.dp)
+                        .background(if (selected) SwissColors.Ink else SwissColors.White)
+                        .clickable { onSelectSensitivity(preset) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (selected) SwissColors.White else SwissColors.Ink,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        val presetDescJa = when (analysisSensitivity) {
+            AnalysisSensitivity.STRICT -> "本番・大会仕上げ向け（和声±18¢ / リズム±35ms / 縦ズレ42ms）"
+            AnalysisSensitivity.STANDARD -> "通常練習のバランス基準（和声±22¢ / リズム±45ms / 縦ズレ50ms）"
+            AnalysisSensitivity.REHEARSAL -> "初見・音取り・ライブ向け（和声±28¢ / リズム±60ms / 縦ズレ75ms）"
+        }
+        Text(
+            text = presetDescJa,
+            style = MaterialTheme.typography.labelSmall.tabular(),
+            color = SwissColors.InkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
