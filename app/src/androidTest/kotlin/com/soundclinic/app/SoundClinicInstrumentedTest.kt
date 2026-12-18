@@ -168,13 +168,18 @@ class SoundClinicInstrumentedTest {
 
         // Expand Loop Range and Minimap toggles when in portrait mode
         if (composeRule.onAllNodes(hasTestTag("loop_range_toggle")).fetchSemanticsNodes().isNotEmpty()) {
-            composeRule.onNodeWithTag("loop_range_toggle").performClick()
+            composeRule.onNodeWithTag("loop_range_toggle").performScrollTo().performClick()
             waitForText("をループ再生", substring = true, timeoutMillis = 5_000L)
             composeRule.onNodeWithText("前後+1小節").assertIsDisplayed()
-            composeRule.onNodeWithTag("loop_range_toggle").performClick()
+            composeRule.onNodeWithTag("loop_range_toggle").performScrollTo().performClick()
         }
         if (composeRule.onAllNodes(hasTestTag("minimap_toggle")).fetchSemanticsNodes().isNotEmpty()) {
-            composeRule.onNodeWithTag("minimap_toggle").performClick()
+            composeRule.onNodeWithTag("minimap_toggle").performScrollTo().performClick()
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodes(hasContentDescription("全体ミニマップ（全8小節）"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
         composeRule.onNode(hasContentDescription("全体ミニマップ（全8小節）")).assertIsDisplayed()
 
