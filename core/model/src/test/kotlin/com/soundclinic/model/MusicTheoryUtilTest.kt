@@ -40,6 +40,23 @@ class MusicTheoryUtilTest {
     }
 
     @Test
+    fun `midiToNoteName uses musical flat names when preferFlats is true`() {
+        assertEquals("B♭3", MusicTheoryUtil.midiToNoteName(58, preferFlats = true))
+        assertEquals("E♭4", MusicTheoryUtil.midiToNoteName(63, preferFlats = true))
+        assertEquals("A♭3", MusicTheoryUtil.midiToNoteName(56, preferFlats = true))
+        assertEquals("D♭4", MusicTheoryUtil.midiToNoteName(61, preferFlats = true))
+        assertEquals("G♭3", MusicTheoryUtil.midiToNoteName(54, preferFlats = true))
+        assertEquals("C4", MusicTheoryUtil.midiToNoteName(60, preferFlats = true))
+        assertEquals("F3", MusicTheoryUtil.midiToNoteName(53, preferFlats = true))
+
+        assertEquals("A#3", MusicTheoryUtil.midiToNoteName(58, preferFlats = false))
+        assertEquals("D#4", MusicTheoryUtil.midiToNoteName(63, preferFlats = false))
+
+        assertThrows(IllegalArgumentException::class.java) { MusicTheoryUtil.midiToNoteName(-1, preferFlats = true) }
+        assertThrows(IllegalArgumentException::class.java) { MusicTheoryUtil.midiToNoteName(128, preferFlats = true) }
+    }
+
+    @Test
     fun `centsBetween measures signed pitch deviation accurately`() {
         assertEquals(0.0, MusicTheoryUtil.centsBetween(440.0, 440.0), 1e-9)
         assertEquals(1200.0, MusicTheoryUtil.centsBetween(880.0, 440.0), 1e-6)

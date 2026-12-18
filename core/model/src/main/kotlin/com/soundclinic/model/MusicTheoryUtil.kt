@@ -10,8 +10,11 @@ import kotlin.math.pow
 object MusicTheoryUtil {
     private const val A4_MIDI = 69.0
     private const val A4_FREQ_HZ = 440.0
-    private val NOTE_NAMES = arrayOf(
+    private val SHARP_NOTE_NAMES = arrayOf(
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+    )
+    private val FLAT_NOTE_NAMES = arrayOf(
+        "C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"
     )
 
     /**
@@ -39,11 +42,18 @@ object MusicTheoryUtil {
     /**
      * Formats an integer MIDI pitch in `0..127` as scientific pitch notation (e.g., `60 -> "C4"`, `58 -> "A#3"`).
      */
-    fun midiToNoteName(midi: Int): String {
+    fun midiToNoteName(midi: Int): String = midiToNoteName(midi, preferFlats = false)
+
+    /**
+     * Formats an integer MIDI pitch in `0..127` as scientific pitch notation, using musical flat names
+     * (`D♭`, `E♭`, `G♭`, `A♭`, `B♭`) when [preferFlats] is `true`.
+     */
+    fun midiToNoteName(midi: Int, preferFlats: Boolean): String {
         require(midi in 0..127) { "midi must be in 0..127, was $midi" }
         val pitchClass = midi % 12
         val octave = (midi / 12) - 1
-        return "${NOTE_NAMES[pitchClass]}$octave"
+        val names = if (preferFlats) FLAT_NOTE_NAMES else SHARP_NOTE_NAMES
+        return "${names[pitchClass]}$octave"
     }
 
     /**

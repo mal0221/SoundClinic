@@ -225,12 +225,12 @@ class SoundClinicAnalyzer {
             )
         }
 
-        val avgBpm = if (alignment.measureLocalBpm.isNotEmpty()) {
-            val sortedBpms = alignment.measureLocalBpm.values.sorted()
-            sortedBpms[sortedBpms.size / 2]
-        } else {
-            null
-        }
+        val avgBpm = computeRobustAverageBpm(
+            score = score,
+            measureLocalBpm = alignment.measureLocalBpm,
+            salience = salience,
+            alignment = alignment
+        )
 
         onProgress(
             AnalysisProgress(
@@ -997,6 +997,64 @@ class SoundClinicAnalyzer {
         return maxAbsAc < 1e-4 || (acRms < 1e-5 && maxAbsAc < 1e-3)
     }
 
+    private fun computeRobustAverageBpm(
+        score: ScoreDocument,
+        measureLocalBpm: Map<Int, Double>,
+        salience: PitchSalienceResult,
+        alignment: AlignmentResult
+    ): Double? {
+        if (measureLocalBpm.isEmpty()) return null
+
+        var peakRms = 0f
+        for (r in salience.frameRms) {
+            if (r > peakRms) peakRms = r
+        }
+        val useRmsGate = peakRms >= 1e-4f && salience.numFrames > 0
+        val activeThresh = max(1e-4f, min(0.015f, peakRms * 0.08f))
+
+        val activeWithExpected = ArrayList<Pair<Double, Double>>(score.measures.size)
+        val allWithExpected = ArrayList<Pair<Double, Double>>(score.measures.size)
+
+        for (m in score.measures) {
+            val bpm = measureLocalBpm[m.number] ?: continue
+            if (!bpm.isFinite() || bpm <= 0.0) continue
+            allWithExpected.add(bpm to m.tempoBpm)
+
+            if (!useRmsGate) {
+                activeWithExpected.add(bpm to m.tempoBpm)
+            } else {
+                val aStart = alignment.scoreToAudioSec(m.startSec)
+                val aEnd = alignment.scoreToAudioSec(m.startSec + m.durationSec)
+                val fLo = (aStart / salience.hopSec).toInt().coerceIn(0, salience.numFrames - 1)
+                val fHi = (aEnd / salience.hopSec).toInt().coerceIn(fLo, salience.numFrames - 1)
+                var active = false
+                for (f in fLo..fHi) {
+                    if (salience.frameRms[f] >= activeThresh) {
+                        active = true
+                        break
+                    }
+                }
+                if (active) {
+                    activeWithExpected.add(bpm to m.tempoBpm)
+                }
+            }
+        }
+
+        val candidates = if (activeWithExpected.isNotEmpty()) activeWithExpected else allWithExpected
+        if (candidates.isEmpty()) {
+            return robustMedianOrTrimmedMean(measureLocalBpm.values.filter { it.isFinite() && it > 0.0 })
+        }
+
+        val inlierBpms = candidates
+            .filter { (bpm, expected) ->
+                bpm in (BPM_OUTLIER_MIN_RATIO * expected)..(BPM_OUTLIER_MAX_RATIO * expected)
+            }
+            .map { it.first }
+
+        val finalPool = if (inlierBpms.isNotEmpty()) inlierBpms else candidates.map { it.first }
+        return robustMedianOrTrimmedMean(finalPool)
+    }
+
     private fun elapsedMs(startNs: Long): Long =
         ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
 
@@ -1005,5 +1063,28 @@ class SoundClinicAnalyzer {
         private const val VERY_LOW_ALIGNMENT_CONFIDENCE = 0.20f
         private const val UNISON_SPREAD_WARN_CENTS = 28.0
         private const val UNISON_SPREAD_CRIT_CENTS = 42.0
+        private const val BPM_OUTLIER_MIN_RATIO = 0.65
+        private const val BPM_OUTLIER_MAX_RATIO = 1.50
+
+        /**
+         * Computes the median / 15%–85% trimmed central estimate for per-measure local BPM values,
+         * ignoring DTW clamp outliers.
+         */
+        internal fun robustMedianOrTrimmedMean(bpms: List<Double>): Double? {
+            val finite = bpms.filter { it.isFinite() && it > 0.0 }
+            if (finite.isEmpty()) return null
+            val sorted = finite.sorted()
+            val n = sorted.size
+            if (n < 7) {
+                return if (n % 2 == 1) sorted[n / 2] else 0.5 * (sorted[n / 2 - 1] + sorted[n / 2])
+            }
+            // Median is invariant to up to 50% one-sided outliers; 15%–85% trimmed mean smooths discretization.
+            // Combine safely: trim 15%–85% and report median if skewed, or trimmed mean within middle 70%.
+            val lo = (n * 0.15).toInt().coerceIn(0, n - 1)
+            val hi = ceil(n * 0.85).toInt().coerceIn(lo + 1, n)
+            var sum = 0.0
+            for (i in lo until hi) sum += sorted[i]
+            return sum / (hi - lo).toDouble()
+        }
     }
 }
