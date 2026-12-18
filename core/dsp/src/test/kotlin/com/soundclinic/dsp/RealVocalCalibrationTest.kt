@@ -739,4 +739,53 @@ class RealVocalCalibrationTest {
         assertEquals(0.0, detector.measureOdfSpreadMs(odf, Double.NaN, 0.0, 0.1, 0.2f)!!, 1e-9)
         assertEquals(0.0, detector.measureOdfSpreadMs(odf, Double.POSITIVE_INFINITY, 0.0, 0.1, 0.2f)!!, 1e-9)
     }
+
+    @Test
+    fun `measureOdfSpreadMs suppresses room reverb decay tails while detecting staggered multi-voice attacks`() {
+        val detector = RhythmDeviationDetector()
+        val hopSec = 0.010 // 10ms frames
+
+        // 1. Tight attack at t=0.20s (frame 20) followed by a natural room reverb tail (0.32..0.20 * peak)
+        val reverbOdf = FloatArray(50)
+        reverbOdf[19] = 0.9f
+        reverbOdf[20] = 2.5f // peak
+        reverbOdf[21] = 1.4f
+        reverbOdf[22] = 0.80f // 32% < 35% threshold
+        for (f in 23..32) {
+            reverbOdf[f] = 0.72f - (f - 23) * 0.04f // room decay tail
+        }
+        val reverbSpread = detector.measureOdfSpreadMs(reverbOdf, hopSec, 0.10, 0.30, 0.35f)
+        assertNotNull(reverbSpread)
+        assertTrue(
+            "Room reverb tail must remain well below SPREAD_WARN_MS (50ms), was $reverbSpread",
+            reverbSpread!! < RhythmDeviationDetector.SPREAD_WARN_MS
+        )
+
+        // 2. Non-finite ODF entries inside cluster must be safely ignored without returning NaN
+        val nanOdf = reverbOdf.copyOf()
+        nanOdf[21] = Float.NaN
+        nanOdf[22] = Float.POSITIVE_INFINITY
+        val nanSpread = detector.measureOdfSpreadMs(nanOdf, hopSec, 0.10, 0.30, 0.35f)
+        assertNotNull(nanSpread)
+        assertTrue("Expected finite spread with NaN/Inf frames, was $nanSpread", nanSpread!!.isFinite())
+
+        // 3. Staggered 4-voice attack spanning ~75ms (frames 20, 22, 25, 28) still exceeds SPREAD_WARN_MS
+        val staggeredOdf = FloatArray(50)
+        staggeredOdf[19] = 0.6f
+        staggeredOdf[20] = 2.0f
+        staggeredOdf[21] = 1.1f
+        staggeredOdf[22] = 1.8f
+        staggeredOdf[23] = 1.0f
+        staggeredOdf[24] = 1.2f
+        staggeredOdf[25] = 1.7f
+        staggeredOdf[26] = 0.9f
+        staggeredOdf[27] = 1.4f
+        staggeredOdf[28] = 1.5f
+        val staggeredSpread = detector.measureOdfSpreadMs(staggeredOdf, hopSec, 0.10, 0.30, 0.35f)
+        assertNotNull(staggeredSpread)
+        assertTrue(
+            "Staggered 75ms multi-voice attack must still exceed SPREAD_WARN_MS (50ms), was $staggeredSpread",
+            staggeredSpread!! >= RhythmDeviationDetector.SPREAD_WARN_MS
+        )
+    }
 }

@@ -43,6 +43,7 @@ import com.soundclinic.app.ui.theme.tabular
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueSeverity
 import com.soundclinic.model.MeasureLayoutBox
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -61,6 +62,7 @@ fun PdfOverlayViewer(
     onSelectMeasure: (Int) -> Unit,
     onPickPdf: (() -> Unit)?,
     isArchivedReport: Boolean = false,
+    rehearsalSections: List<RehearsalSectionTarget> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -70,6 +72,9 @@ fun PdfOverlayViewer(
     val issuesByMeasure = remember(issues) {
         issues.groupBy { it.measureNumber }
     }
+    val activeSectionMeasure = remember(rehearsalSections, selectedMeasureNumber) {
+        ScoreCanvasGeometry.activeRehearsalSectionMeasure(rehearsalSections, selectedMeasureNumber)
+    }
     val validBitmap = pageBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     val imageBitmap = remember(validBitmap) { validBitmap?.asImageBitmap() }
 
@@ -78,6 +83,26 @@ fun PdfOverlayViewer(
             .fillMaxSize()
             .background(SwissColors.White)
     ) {
+        if (!isArchivedReport && rehearsalSections.isNotEmpty()) {
+            RehearsalSectionJumpBar(
+                sections = rehearsalSections,
+                activeSectionMeasure = activeSectionMeasure,
+                onSelectSection = { section ->
+                    onSelectMeasure(section.measureNumber)
+                    val targetPage = pageLayouts
+                        .firstOrNull { it.measureNumber == section.measureNumber }
+                        ?.pageIndex
+                        ?: pageLayouts.minByOrNull { abs(it.measureNumber - section.measureNumber) }?.pageIndex
+                    if (targetPage != null && totalPages > 0) {
+                        val clamped = targetPage.coerceIn(0, totalPages - 1)
+                        if (clamped != currentPage) {
+                            onSelectPage(clamped)
+                        }
+                    }
+                }
+            )
+        }
+
         // Swiss folio pagination bar (p.01/23)
         Row(
             modifier = Modifier

@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -112,19 +113,31 @@ fun InteractiveScoreCanvas(
     val selectedIssue = remember(issues, selectedIssueId) {
         issues.firstOrNull { it.id == selectedIssueId }
     }
+    val rehearsalSections = remember(score) {
+        ScoreCanvasGeometry.extractRehearsalSections(score)
+    }
+    val activeSectionMeasure = remember(rehearsalSections, selectedMeasureNumber) {
+        ScoreCanvasGeometry.activeRehearsalSectionMeasure(rehearsalSections, selectedMeasureNumber)
+    }
+    var sectionJumpNonce by remember { mutableIntStateOf(0) }
+    var sectionJumpMeasure by remember { mutableStateOf<Int?>(null) }
 
-    // Smoothly bring newly selected measure into view (e.g. tapped from IssueList or PDF)
-    LaunchedEffect(selectedMeasureNumber, zoom) {
-        val targetMeasure = selectedMeasureNumber ?: return@LaunchedEffect
+    // Smoothly bring newly selected measure or explicit section jump into view
+    LaunchedEffect(selectedMeasureNumber, sectionJumpNonce, zoom) {
+        val explicitTarget = if (sectionJumpNonce > 0) sectionJumpMeasure else null
+        val targetMeasure = explicitTarget ?: selectedMeasureNumber ?: return@LaunchedEffect
         val targetX = ScoreCanvasGeometry.measureX(layout, targetMeasure, 0.0) ?: return@LaunchedEffect
         if (viewportWidthPx > 0) {
-            val desiredScroll = (targetX - viewportWidthPx * 0.25f)
+            val isExplicitJump = explicitTarget != null
+            val leadMargin = if (isExplicitJump) viewportWidthPx * 0.08f else viewportWidthPx * 0.25f
+            val desiredScroll = (targetX - leadMargin)
                 .roundToInt()
                 .coerceIn(0, horizontalScroll.maxValue)
-            if (abs(horizontalScroll.value - desiredScroll) > viewportWidthPx * 0.15f) {
+            if (isExplicitJump || abs(horizontalScroll.value - desiredScroll) > viewportWidthPx * 0.15f) {
                 horizontalScroll.animateScrollTo(desiredScroll)
             }
         }
+        sectionJumpMeasure = null
     }
 
     // Track active playhead when playback is running
@@ -150,6 +163,16 @@ fun InteractiveScoreCanvas(
             .fillMaxSize()
             .background(SwissColors.White)
     ) {
+        RehearsalSectionJumpBar(
+            sections = rehearsalSections,
+            activeSectionMeasure = activeSectionMeasure,
+            onSelectSection = { section ->
+                sectionJumpMeasure = section.measureNumber
+                sectionJumpNonce++
+                onSelectMeasure(section.measureNumber)
+            }
+        )
+
         // Compact Swiss zoom & legend control bar
         ScoreCanvasToolbar(
             zoom = zoom,
@@ -542,13 +565,15 @@ private fun DrawScope.drawScoreContent(
     val stemHeight = layout.staffLineSpacing * 2.6f
 
     for (span in visibleSpans) {
+        val measureInfo = measuresByNumber[span.measureNumber]
+        val preferFlats = (measureInfo?.keyFifths ?: 0) < 0
         val measureNotes = notesByMeasure[span.measureNumber].orEmpty()
         val measureIssues = issuesByMeasure[span.measureNumber].orEmpty()
         for (note in measureNotes) {
             val band = layout.bandForPart(note.partId) ?: continue
             val noteX = ScoreCanvasGeometry.measureX(layout, note.measureNumber, note.beatInMeasure)
                 ?: continue
-            val noteY = ScoreCanvasGeometry.pitchToStaffY(note.midiPitch, band)
+            val noteY = ScoreCanvasGeometry.pitchToStaffY(note.midiPitch, band, preferFlats = preferFlats)
 
             // Check if this note overlaps a harmony issue attributed to this part
             val isIssueHighlighted = measureIssues.any { issue ->
@@ -593,12 +618,16 @@ private fun DrawScope.drawScoreContent(
                 )
             }
 
-            // Accidental sharp sign if black-key pitch
-            if (ScoreCanvasGeometry.isAccidentalPitch(note.midiPitch) && !note.isTieContinuation) {
-                val sharpLayout = textMeasurer.measure("#", accidentalStyle)
+            // Accidental glyph (# or ♭) if black-key pitch
+            val accidentalGlyph = ScoreCanvasGeometry.accidentalSymbol(note.midiPitch, preferFlats)
+            if (accidentalGlyph != null && !note.isTieContinuation) {
+                val accLayout = textMeasurer.measure(accidentalGlyph, accidentalStyle)
                 drawText(
-                    textLayoutResult = sharpLayout,
-                    topLeft = Offset(noteX - noteRadiusX - sharpLayout.size.width - 1.dp.toPx(), noteY - sharpLayout.size.height * 0.55f)
+                    textLayoutResult = accLayout,
+                    topLeft = Offset(
+                        noteX - noteRadiusX - accLayout.size.width - 1.dp.toPx(),
+                        noteY - accLayout.size.height * 0.55f
+                    )
                 )
             }
 

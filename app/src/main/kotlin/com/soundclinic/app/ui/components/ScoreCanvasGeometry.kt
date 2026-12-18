@@ -82,6 +82,14 @@ data class MeasureTopRailTag(
 )
 
 /**
+ * Consolidated rehearsal mark jump target `(measureNumber, markText)` extracted from a score.
+ */
+data class RehearsalSectionTarget(
+    val measureNumber: Int,
+    val markText: String
+)
+
+/**
  * Pure coordinate mapper and hit-testing engine for [InteractiveScoreCanvas].
  */
 object ScoreCanvasGeometry {
@@ -96,7 +104,8 @@ object ScoreCanvasGeometry {
         IssueType.RHYTHM_ENSEMBLE_SPREAD
     )
 
-    private val DIATONIC_IN_OCTAVE = intArrayOf(0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6)
+    private val DIATONIC_IN_OCTAVE_SHARP = intArrayOf(0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6)
+    private val DIATONIC_IN_OCTAVE_FLAT = intArrayOf(0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6)
     private val IS_SHARP_PITCH_CLASS = booleanArrayOf(
         false, true, false, true, false, false, true, false, true, false, true, false
     )
@@ -215,11 +224,15 @@ object ScoreCanvasGeometry {
 
     /**
      * Converts a MIDI note number to its diatonic step index (`C4 = 28`).
+     * When [preferFlats] is `true`, chromatic black-key pitches map to the upper diatonic letter
+     * (e.g., MIDI 70 -> B♭4 instead of A#4).
      */
-    fun midiToDiatonicStep(midiPitch: Int): Int {
+    @JvmOverloads
+    fun midiToDiatonicStep(midiPitch: Int, preferFlats: Boolean = false): Int {
         val clamped = midiPitch.coerceIn(0, 127)
         val octave = (clamped / 12) - 1
-        return octave * 7 + DIATONIC_IN_OCTAVE[clamped % 12]
+        val table = if (preferFlats) DIATONIC_IN_OCTAVE_FLAT else DIATONIC_IN_OCTAVE_SHARP
+        return octave * 7 + table[clamped % 12]
     }
 
     /** Returns true when the MIDI pitch corresponds to a black-key sharp/flat accidental. */
@@ -227,14 +240,60 @@ object ScoreCanvasGeometry {
         IS_SHARP_PITCH_CLASS[midiPitch.coerceIn(0, 127) % 12]
 
     /**
-     * Maps a MIDI pitch onto the vertical Y coordinate of [band], honoring clef and octave shift.
-     * Higher pitches yield smaller Y values.
+     * Returns the accidental glyph (`"♭"` when [preferFlats] is `true`, `"#"` otherwise) for
+     * black-key pitches, or `null` for natural white-key pitches.
      */
-    fun pitchToStaffY(midiPitch: Int, band: StaffBand): Float {
+    @JvmOverloads
+    fun accidentalSymbol(midiPitch: Int, preferFlats: Boolean = false): String? =
+        if (!isAccidentalPitch(midiPitch)) null else if (preferFlats) "♭" else "#"
+
+    /**
+     * Maps a MIDI pitch onto the vertical Y coordinate of [band], honoring clef, octave shift,
+     * and sharp/flat enharmonic spelling ([preferFlats]). Higher pitches yield smaller Y values.
+     */
+    @JvmOverloads
+    fun pitchToStaffY(midiPitch: Int, band: StaffBand, preferFlats: Boolean = false): Float {
         val bottomLineDiatonic = bottomLineDiatonicStep(band.clef, band.octaveShift)
-        val noteStep = midiToDiatonicStep(midiPitch)
+        val noteStep = midiToDiatonicStep(midiPitch, preferFlats = preferFlats)
         val deltaSteps = noteStep - bottomLineDiatonic
         return band.bottomLineY - (deltaSteps * (band.lineSpacing * 0.5f))
+    }
+
+    /**
+     * Extracts unique rehearsal marks `(measureNumber, markText)` from [score] in ascending
+     * measure order.
+     */
+    fun extractRehearsalSections(score: ScoreDocument?): List<RehearsalSectionTarget> {
+        if (score == null || score.measures.isEmpty()) return emptyList()
+        val seenMarks = HashSet<String>()
+        val result = ArrayList<RehearsalSectionTarget>()
+        for (measure in score.measures.sortedBy { it.number }) {
+            val mark = measure.rehearsalMark?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            if (seenMarks.add(mark)) {
+                result.add(RehearsalSectionTarget(measureNumber = measure.number, markText = mark))
+            }
+        }
+        return result
+    }
+
+    /**
+     * Returns the starting `measureNumber` of the section containing [selectedMeasureNumber],
+     * or `null` when no section precedes or matches it.
+     */
+    fun activeRehearsalSectionMeasure(
+        sections: List<RehearsalSectionTarget>,
+        selectedMeasureNumber: Int?
+    ): Int? {
+        if (selectedMeasureNumber == null || sections.isEmpty()) return null
+        var active: Int? = null
+        for (section in sections) {
+            if (section.measureNumber <= selectedMeasureNumber) {
+                active = section.measureNumber
+            } else {
+                break
+            }
+        }
+        return active
     }
 
     /**

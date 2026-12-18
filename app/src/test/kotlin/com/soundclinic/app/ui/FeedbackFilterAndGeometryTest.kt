@@ -2,6 +2,7 @@ package com.soundclinic.app.ui
 
 import com.soundclinic.app.ui.components.PdfOverlayGeometry
 import com.soundclinic.app.ui.components.PixelRect
+import com.soundclinic.app.ui.components.RehearsalSectionTarget
 import com.soundclinic.app.ui.components.ScoreCanvasGeometry
 import com.soundclinic.app.ui.state.ClinicFormatters
 import com.soundclinic.app.ui.state.FeedbackFilterState
@@ -269,6 +270,68 @@ class FeedbackFilterAndGeometryTest {
         // Accidental check
         assertFalse(ScoreCanvasGeometry.isAccidentalPitch(60)) // C4
         assertTrue(ScoreCanvasGeometry.isAccidentalPitch(61))  // C#4
+        assertEquals("#", ScoreCanvasGeometry.accidentalSymbol(70, preferFlats = false))
+        assertEquals("♭", ScoreCanvasGeometry.accidentalSymbol(70, preferFlats = true))
+        assertNull(ScoreCanvasGeometry.accidentalSymbol(69, preferFlats = true))
+
+        // Flat-key staff spelling: B♭4 (MIDI 70) sits on treble middle line (centerY = B4),
+        // one diatonic half-step higher than sharp spelling (A#4).
+        assertEquals(trebleBand.centerY, ScoreCanvasGeometry.pitchToStaffY(70, trebleBand, preferFlats = true), 0.01f)
+        assertEquals(
+            trebleBand.centerY + trebleBand.lineSpacing * 0.5f,
+            ScoreCanvasGeometry.pitchToStaffY(70, trebleBand, preferFlats = false),
+            0.01f
+        )
+        // E♭5 (MIDI 75) in flat key sits in top space (between F5 topY and D5 4th line)
+        assertEquals(
+            trebleBand.topY + trebleBand.lineSpacing * 0.5f,
+            ScoreCanvasGeometry.pitchToStaffY(75, trebleBand, preferFlats = true),
+            0.01f
+        )
+        // Natural white keys yield identical staff Y regardless of preferFlats
+        assertEquals(
+            ScoreCanvasGeometry.pitchToStaffY(69, trebleBand, preferFlats = false),
+            ScoreCanvasGeometry.pitchToStaffY(69, trebleBand, preferFlats = true),
+            0.001f
+        )
+    }
+
+    @Test
+    fun scoreCanvasGeometry_extractsOrderedUniqueRehearsalSectionsAndActiveLookup() {
+        val measures = listOf(
+            MeasureInfo(10, 18.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = "1B"),
+            MeasureInfo(1, 0.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = "Intro"),
+            MeasureInfo(5, 8.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = " 1A "),
+            MeasureInfo(6, 10.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = "   "),
+            MeasureInfo(15, 28.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = "1B"), // duplicate mark ignored
+            MeasureInfo(20, 38.0, 2.0, TimeSignature(4, 4), 120.0, rehearsalMark = "Outro")
+        )
+        val doc = ScoreDocument(
+            title = "Sections",
+            format = ScoreFormat.MUSIC_XML,
+            parts = emptyList(),
+            measures = measures,
+            notes = emptyList(),
+            totalDurationSec = 40.0
+        )
+
+        val sections = ScoreCanvasGeometry.extractRehearsalSections(doc)
+        assertEquals(
+            listOf(
+                RehearsalSectionTarget(1, "Intro"),
+                RehearsalSectionTarget(5, "1A"),
+                RehearsalSectionTarget(10, "1B"),
+                RehearsalSectionTarget(20, "Outro")
+            ),
+            sections
+        )
+
+        assertNull(ScoreCanvasGeometry.activeRehearsalSectionMeasure(sections, null))
+        assertEquals(1, ScoreCanvasGeometry.activeRehearsalSectionMeasure(sections, 1))
+        assertEquals(1, ScoreCanvasGeometry.activeRehearsalSectionMeasure(sections, 4))
+        assertEquals(5, ScoreCanvasGeometry.activeRehearsalSectionMeasure(sections, 5))
+        assertEquals(10, ScoreCanvasGeometry.activeRehearsalSectionMeasure(sections, 17))
+        assertEquals(20, ScoreCanvasGeometry.activeRehearsalSectionMeasure(sections, 25))
     }
 
     @Test

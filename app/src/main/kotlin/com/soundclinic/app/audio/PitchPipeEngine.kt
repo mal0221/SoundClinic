@@ -154,57 +154,58 @@ class PitchPipeEngine(
         }
 
         val chunkFrames = (DEFAULT_SAMPLE_RATE * CHUNK_DURATION_MS / 1000).coerceAtLeast(128)
-        val minBufferBytes = AudioTrack.getMinBufferSize(
-            DEFAULT_SAMPLE_RATE,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT
-        )
-        if (minBufferBytes <= 0) {
-            resetStateIfSessionMatches(sessionId)
-            return
-        }
-
-        val bufferBytes = maxOf(minBufferBytes * 2, chunkFrames * FLOAT_SAMPLE_BYTES.toInt() * 4)
-        val audioTrack = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(DEFAULT_SAMPLE_RATE)
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(bufferBytes)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-
-        if (audioTrack.state != AudioTrack.STATE_INITIALIZED) {
-            runCatching { audioTrack.release() }
-            resetStateIfSessionMatches(sessionId)
-            return
-        }
-
-        val registered = synchronized(trackLock) {
-            if (sessionCounter.get() != sessionId || isReleased.get()) {
-                runCatching { audioTrack.release() }
-                false
-            } else {
-                activeTrack = audioTrack
-                true
-            }
-        }
-        if (!registered) return
-
+        var audioTrack: AudioTrack? = null
         var writtenFrames = 0L
         var completedNaturally = false
+        var hadError = false
 
         try {
-            audioTrack.play()
+            val minBufferBytes = AudioTrack.getMinBufferSize(
+                DEFAULT_SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_FLOAT
+            )
+            if (minBufferBytes <= 0) {
+                return
+            }
+
+            val bufferBytes = maxOf(minBufferBytes * 2, chunkFrames * FLOAT_SAMPLE_BYTES.toInt() * 4)
+            val builtTrack = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(DEFAULT_SAMPLE_RATE)
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+
+            if (builtTrack.state != AudioTrack.STATE_INITIALIZED) {
+                runCatching { builtTrack.release() }
+                return
+            }
+
+            val registered = synchronized(trackLock) {
+                if (sessionCounter.get() != sessionId || isReleased.get()) {
+                    runCatching { builtTrack.release() }
+                    false
+                } else {
+                    activeTrack = builtTrack
+                    audioTrack = builtTrack
+                    true
+                }
+            }
+            if (!registered) return
+
+            builtTrack.play()
             var offset = 0
             while (
                 offset < samples.size &&
@@ -213,8 +214,8 @@ class PitchPipeEngine(
                 sessionCounter.get() == sessionId
             ) {
                 val toWrite = min(chunkFrames, samples.size - offset)
-                val written = audioTrack.write(samples, offset, toWrite, AudioTrack.WRITE_BLOCKING)
-                if (written < 0) break
+                val written = builtTrack.write(samples, offset, toWrite, AudioTrack.WRITE_BLOCKING)
+                if (written <= 0) break
                 offset += written
                 writtenFrames += written.toLong()
             }
@@ -223,7 +224,7 @@ class PitchPipeEngine(
                 completedNaturally = true
                 synchronized(trackLock) {
                     if (sessionCounter.get() == sessionId && !isReleased.get()) {
-                        stopTrackWithoutFlushLocked(audioTrack)
+                        stopTrackWithoutFlushLocked(builtTrack)
                     }
                 }
                 val bufferFrames = (bufferBytes.toLong() / FLOAT_SAMPLE_BYTES).coerceAtLeast(0L)
@@ -241,7 +242,7 @@ class PitchPipeEngine(
                         if (sessionCounter.get() != sessionId || isReleased.get()) {
                             true
                         } else {
-                            val headPos = runCatching { audioTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }
+                            val headPos = runCatching { builtTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }
                                 .getOrDefault(writtenFrames)
                             headPos >= writtenFrames
                         }
@@ -252,17 +253,22 @@ class PitchPipeEngine(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (_: Exception) {
+            hadError = true
         } finally {
-            synchronized(trackLock) {
-                if (activeTrack === audioTrack) {
-                    activeTrack = null
+            val track = audioTrack
+            if (track != null) {
+                synchronized(trackLock) {
+                    if (activeTrack === track) {
+                        activeTrack = null
+                    }
+                    if (!hadError && completedNaturally && sessionCounter.get() == sessionId && !isReleased.get()) {
+                        stopTrackWithoutFlushLocked(track)
+                    } else {
+                        pauseAndFlushTrackLocked(track)
+                    }
+                    runCatching { track.release() }
                 }
-                if (completedNaturally && sessionCounter.get() == sessionId && !isReleased.get()) {
-                    stopTrackWithoutFlushLocked(audioTrack)
-                } else {
-                    pauseAndFlushTrackLocked(audioTrack)
-                }
-                runCatching { audioTrack.release() }
             }
             resetStateIfSessionMatches(sessionId)
         }

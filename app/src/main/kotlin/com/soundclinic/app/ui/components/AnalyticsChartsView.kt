@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -326,7 +327,9 @@ private fun PitchDriftChartCard(
                         fontFeatureSettings = "tnum"
                     )
 
-                    for ((valCents, label) in guideValues) {
+                    val minLabelSepPx = 16.dp.toPx()
+                    val drawnLabelCenters = ArrayList<Float>(guideValues.size)
+                    for ((valCents, _) in guideValues) {
                         if (valCents !in minY..maxY) continue
                         val y = AnalyticsChartGeometry.valueToY(valCents, minY, maxY, bounds)
                         val isZero = valCents == 0.0
@@ -342,14 +345,25 @@ private fun PitchDriftChartCard(
                             strokeWidth = hairline,
                             pathEffect = if (isZero) null else dashGuide
                         )
-                        val measured = textMeasurer.measure(label, axisStyle)
-                        val maxLabelY = (size.height - measured.size.height).coerceAtLeast(0f)
-                        drawText(
-                            textLayoutResult = measured,
-                            topLeft = Offset(
-                                (bounds.left - measured.size.width - 5.dp.toPx()).coerceAtLeast(2.dp.toPx()),
-                                (y - measured.size.height * 0.5f).coerceIn(0f, maxLabelY)
-                            )
+                    }
+                    val prioritizedGuides = listOf(
+                        0.0 to "0¢",
+                        AnalyticsChartGeometry.PITCH_WARN_CENTS to "+15¢",
+                        -AnalyticsChartGeometry.PITCH_WARN_CENTS to "-15¢",
+                        AnalyticsChartGeometry.PITCH_CRIT_CENTS to "+25¢",
+                        -AnalyticsChartGeometry.PITCH_CRIT_CENTS to "-25¢"
+                    )
+                    for ((valCents, label) in prioritizedGuides) {
+                        if (valCents !in minY..maxY) continue
+                        val y = AnalyticsChartGeometry.valueToY(valCents, minY, maxY, bounds)
+                        drawNonOverlappingYAxisLabel(
+                            label = label,
+                            y = y,
+                            bounds = bounds,
+                            axisStyle = axisStyle,
+                            textMeasurer = textMeasurer,
+                            drawnCenterYs = drawnLabelCenters,
+                            minSeparationPx = minLabelSepPx
                         )
                     }
 
@@ -450,6 +464,9 @@ private fun TempoStabilityChartCard(
             d.measureNumber to bpm
         }
     }
+    val smoothedBpmPoints = remember(bpmPoints) {
+        AnalyticsChartGeometry.smoothBpmSeries(bpmPoints)
+    }
     val allMeasureNumbers = remember(diagnostics, minMeasure, maxMeasure) {
         if (diagnostics.isNotEmpty()) {
             diagnostics.map { it.measureNumber }
@@ -462,9 +479,9 @@ private fun TempoStabilityChartCard(
             ?: averageBpm?.takeIf { it.isFinite() && it > 0.0 }
             ?: bpmPoints.map { it.second }.takeIf { it.isNotEmpty() }?.average()
     }
-    val yRange = remember(bpmPoints, refBpm) {
+    val yRange = remember(smoothedBpmPoints, refBpm) {
         AnalyticsChartGeometry.tempoYRange(
-            localBpms = bpmPoints.map { it.second },
+            localBpms = smoothedBpmPoints.map { it.second },
             referenceBpm = refBpm ?: 120.0
         )
     }
@@ -488,7 +505,7 @@ private fun TempoStabilityChartCard(
             trailingMetric = trailingSummary
         )
 
-        if (bpmPoints.isEmpty() || refBpm == null) {
+        if (smoothedBpmPoints.isEmpty() || refBpm == null) {
             ChartEmptyPlaceholder(message = "小節ごとのテンポ推移データがありません。")
         } else {
             Box(
@@ -564,12 +581,14 @@ private fun TempoStabilityChartCard(
                         fontFeatureSettings = "tnum"
                     )
 
-                    // ±4% dashed corridor lines + reference BPM dashed center line
+                    // ±4% dashed corridor lines + reference BPM dashed center line (reference BPM prioritized for labels)
                     val bpmGuides = listOf(
-                        upperTol to "${upperTol.roundToInt()}",
                         refBpm to "${refBpm.roundToInt()}",
+                        upperTol to "${upperTol.roundToInt()}",
                         lowerTol to "${lowerTol.roundToInt()}"
                     )
+                    val minLabelSepPx = 16.dp.toPx()
+                    val drawnLabelCenters = ArrayList<Float>(bpmGuides.size)
                     for ((valBpm, label) in bpmGuides) {
                         val y = AnalyticsChartGeometry.valueToY(valBpm, minY, maxY, bounds)
                         val isRef = valBpm == refBpm
@@ -580,14 +599,14 @@ private fun TempoStabilityChartCard(
                             strokeWidth = hairline,
                             pathEffect = dashGuide
                         )
-                        val measured = textMeasurer.measure(label, axisStyle)
-                        val maxLabelY = (size.height - measured.size.height).coerceAtLeast(0f)
-                        drawText(
-                            textLayoutResult = measured,
-                            topLeft = Offset(
-                                (bounds.left - measured.size.width - 5.dp.toPx()).coerceAtLeast(2.dp.toPx()),
-                                (y - measured.size.height * 0.5f).coerceIn(0f, maxLabelY)
-                            )
+                        drawNonOverlappingYAxisLabel(
+                            label = label,
+                            y = y,
+                            bounds = bounds,
+                            axisStyle = axisStyle,
+                            textMeasurer = textMeasurer,
+                            drawnCenterYs = drawnLabelCenters,
+                            minSeparationPx = minLabelSepPx
                         )
                     }
 
@@ -618,13 +637,19 @@ private fun TempoStabilityChartCard(
                         )
                     }
 
-                    // Plotted BPM curve with Swiss Red out-of-corridor highlights
-                    val mapped = bpmPoints.map { (m, bpm) ->
+                    // Plotted smoothed BPM curve with Swiss Red out-of-corridor & clipped-border highlights
+                    val mapped = smoothedBpmPoints.map { (m, bpm) ->
                         val ratioDiff = abs(bpm - refBpm) / refBpm
-                        Triple(
-                            AnalyticsChartGeometry.measureToX(m, minMeasure, maxMeasure, bounds),
-                            AnalyticsChartGeometry.valueToY(bpm, minY, maxY, bounds),
-                            ratioDiff >= AnalyticsChartGeometry.TEMPO_TOLERANCE_RATIO
+                        val clipState = when {
+                            bpm > maxY -> 1
+                            bpm < minY -> -1
+                            else -> 0
+                        }
+                        TempoPlotPoint(
+                            x = AnalyticsChartGeometry.measureToX(m, minMeasure, maxMeasure, bounds),
+                            y = AnalyticsChartGeometry.valueToY(bpm, minY, maxY, bounds),
+                            isAlert = ratioDiff >= AnalyticsChartGeometry.TEMPO_TOLERANCE_RATIO || clipState != 0,
+                            clipState = clipState
                         )
                     }
                     val normalStroke = 1.5.dp.toPx()
@@ -632,28 +657,32 @@ private fun TempoStabilityChartCard(
                     for (i in 1 until mapped.size) {
                         val prev = mapped[i - 1]
                         val curr = mapped[i]
-                        val outOfTol = prev.third || curr.third
+                        val outOfTol = prev.isAlert || curr.isAlert
                         drawLine(
                             color = if (outOfTol) SwissColors.SwissRed else SwissColors.Ink,
-                            start = Offset(prev.first, prev.second),
-                            end = Offset(curr.first, curr.second),
+                            start = Offset(prev.x, prev.y),
+                            end = Offset(curr.x, curr.y),
                             strokeWidth = if (outOfTol) alertStroke else normalStroke
                         )
                     }
                     val dotRadius = 3.dp.toPx()
                     val smallDotRadius = 2.dp.toPx()
-                    for ((px, py, isAlert) in mapped) {
-                        if (isAlert) {
-                            drawCircle(
+                    for (pt in mapped) {
+                        when {
+                            pt.clipState != 0 -> drawClippedBorderDiamondMarker(
+                                x = pt.x,
+                                y = pt.y,
+                                isTopBorder = pt.clipState > 0
+                            )
+                            pt.isAlert -> drawCircle(
                                 color = SwissColors.SwissRed,
                                 radius = dotRadius,
-                                center = Offset(px, py)
+                                center = Offset(pt.x, pt.y)
                             )
-                        } else if (mapped.size <= 32) {
-                            drawCircle(
+                            mapped.size <= 32 -> drawCircle(
                                 color = SwissColors.Ink,
                                 radius = smallDotRadius,
-                                center = Offset(px, py)
+                                center = Offset(pt.x, pt.y)
                             )
                         }
                     }
@@ -1028,4 +1057,63 @@ private fun DrawScope.drawMeasureXAxisTicks(
             topLeft = Offset(drawX, labelY)
         )
     }
+}
+
+private data class TempoPlotPoint(
+    val x: Float,
+    val y: Float,
+    val isAlert: Boolean,
+    val clipState: Int
+)
+
+private fun DrawScope.drawNonOverlappingYAxisLabel(
+    label: String,
+    y: Float,
+    bounds: ChartPlotBounds,
+    axisStyle: TextStyle,
+    textMeasurer: TextMeasurer,
+    drawnCenterYs: MutableList<Float>,
+    minSeparationPx: Float
+) {
+    val measured = textMeasurer.measure(label, axisStyle)
+    val maxLabelY = (size.height - measured.size.height).coerceAtLeast(0f)
+    val topY = (y - measured.size.height * 0.5f).coerceIn(0f, maxLabelY)
+    val centerY = topY + measured.size.height * 0.5f
+    if (drawnCenterYs.any { abs(it - centerY) < minSeparationPx }) return
+    drawnCenterYs.add(centerY)
+    drawText(
+        textLayoutResult = measured,
+        topLeft = Offset(
+            (bounds.left - measured.size.width - 5.dp.toPx()).coerceAtLeast(2.dp.toPx()),
+            topY
+        )
+    )
+}
+
+private fun DrawScope.drawClippedBorderDiamondMarker(
+    x: Float,
+    y: Float,
+    isTopBorder: Boolean
+) {
+    val r = 3.5.dp.toPx()
+    val tickLen = 4.dp.toPx()
+    val tickEndY = if (isTopBorder) {
+        (y - tickLen).coerceAtLeast(0f)
+    } else {
+        (y + tickLen).coerceAtMost(size.height)
+    }
+    drawLine(
+        color = SwissColors.SwissRed,
+        start = Offset(x, y),
+        end = Offset(x, tickEndY),
+        strokeWidth = 1.5.dp.toPx()
+    )
+    val diamond = Path().apply {
+        moveTo(x, y - r)
+        lineTo(x + r, y)
+        lineTo(x, y + r)
+        lineTo(x - r, y)
+        close()
+    }
+    drawPath(path = diamond, color = SwissColors.SwissRed)
 }

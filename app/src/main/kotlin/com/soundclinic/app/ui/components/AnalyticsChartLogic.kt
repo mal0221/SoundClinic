@@ -10,6 +10,7 @@ import com.soundclinic.model.IssueType
 import com.soundclinic.model.ScorePart
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -30,6 +31,12 @@ data class RehearsalHealthScore(
  * Guaranteed finite, bounded in `0..100`, and safe for empty or non-finite inputs.
  */
 object RehearsalScoreCalculator {
+
+    private const val WARNING_ISSUE_WEIGHT = 0.65
+    private const val CRITICAL_ISSUE_WEIGHT = 1.0
+    private const val HARMONY_DECAY_K = 0.98
+    private const val RHYTHM_DECAY_K = 0.98
+    private const val ENSEMBLE_DECAY_K = 0.98
 
     private val ENSEMBLE_SCORED_TYPES: Set<IssueType> = setOf(
         IssueType.HARMONY_CHORD_DRIFT,
@@ -55,7 +62,7 @@ object RehearsalScoreCalculator {
 
     /**
      * Low-level calculation entry point that defensively sanitizes non-finite (`NaN`/`Infinity`)
-     * or empty metric inputs without throwing.
+     * or empty metric inputs without throwing, using density-normalized exponential decay.
      */
     fun computeFromRaw(
         totalMeasures: Int,
@@ -72,38 +79,51 @@ object RehearsalScoreCalculator {
         var weightedHarmony = 0.0
         for (issue in issues) {
             if (issue.category == IssueCategory.HARMONY) {
-                weightedHarmony += if (issue.severity == IssueSeverity.CRITICAL) 1.0 else 0.45
+                weightedHarmony += if (issue.severity == IssueSeverity.CRITICAL) {
+                    CRITICAL_ISSUE_WEIGHT
+                } else {
+                    WARNING_ISSUE_WEIGHT
+                }
             }
         }
+        val harmonyDensity = weightedHarmony / effectiveMeasures
         val finiteDrifts = measurePitchDrifts.filter { it.isFinite() }.map { abs(it) }
-        val avgAbsDrift = when {
-            finiteDrifts.isNotEmpty() -> finiteDrifts.average()
-            overallPitchDriftCents != null && overallPitchDriftCents.isFinite() -> abs(overallPitchDriftCents)
+        val safeOverallDrift = overallPitchDriftCents?.takeIf { it.isFinite() }?.let { abs(it) }
+        val effectiveDrift = when {
+            finiteDrifts.isNotEmpty() && safeOverallDrift != null ->
+                maxOf(medianOf(finiteDrifts), safeOverallDrift)
+            finiteDrifts.isNotEmpty() -> medianOf(finiteDrifts)
+            safeOverallDrift != null -> safeOverallDrift
             else -> 0.0
         }
-        val harmonyRatePenalty = (weightedHarmony / effectiveMeasures) * 55.0
-        val harmonyFloorPenalty = (weightedHarmony * 2.5).coerceAtMost(25.0)
-        val driftPenalty = ((avgAbsDrift - 5.0).coerceAtLeast(0.0) * 1.1).coerceAtMost(35.0)
-        val pitchScore = sanitizeScore(100.0 - harmonyRatePenalty - harmonyFloorPenalty - driftPenalty)
+        val driftExcess = (effectiveDrift - 5.0).coerceAtLeast(0.0)
+        val pitchScore = sanitizeScore(
+            100.0 * exp(-HARMONY_DECAY_K * harmonyDensity) * exp(-0.028 * driftExcess)
+        )
 
         // 2. Rhythm Score (0..100)
         var weightedRhythm = 0.0
         for (issue in issues) {
             if (issue.category == IssueCategory.RHYTHM) {
-                weightedRhythm += if (issue.severity == IssueSeverity.CRITICAL) 1.0 else 0.45
+                weightedRhythm += if (issue.severity == IssueSeverity.CRITICAL) {
+                    CRITICAL_ISSUE_WEIGHT
+                } else {
+                    WARNING_ISSUE_WEIGHT
+                }
             }
         }
+        val rhythmDensity = weightedRhythm / effectiveMeasures
         val safeRefBpm = referenceBpm?.takeIf { it.isFinite() && it > 0.0 }
         val finiteBpms = measureLocalBpms.filter { it.isFinite() && it > 0.0 }
-        val avgTempoErrorPct = if (safeRefBpm != null && finiteBpms.isNotEmpty()) {
-            finiteBpms.map { abs(it - safeRefBpm) / safeRefBpm * 100.0 }.average()
+        val medianTempoErrorPct = if (safeRefBpm != null && finiteBpms.isNotEmpty()) {
+            medianOf(finiteBpms.map { abs(it - safeRefBpm) / safeRefBpm * 100.0 })
         } else {
             0.0
         }
-        val rhythmRatePenalty = (weightedRhythm / effectiveMeasures) * 55.0
-        val rhythmFloorPenalty = (weightedRhythm * 2.5).coerceAtMost(25.0)
-        val tempoPenalty = ((avgTempoErrorPct - 1.5).coerceAtLeast(0.0) * 3.5).coerceAtMost(35.0)
-        val rhythmScore = sanitizeScore(100.0 - rhythmRatePenalty - rhythmFloorPenalty - tempoPenalty)
+        val tempoExcess = (medianTempoErrorPct - 2.0).coerceAtLeast(0.0)
+        val rhythmScore = sanitizeScore(
+            100.0 * exp(-RHYTHM_DECAY_K * rhythmDensity) * exp(-0.075 * tempoExcess)
+        )
 
         // 3. Ensemble Score (0..100)
         var weightedEnsemble = 0.0
@@ -111,19 +131,29 @@ object RehearsalScoreCalculator {
             val isEnsemble = issue.type in ENSEMBLE_SCORED_TYPES ||
                 issue.attributionConfidence == AttributionConfidence.ENSEMBLE
             if (isEnsemble) {
-                weightedEnsemble += if (issue.severity == IssueSeverity.CRITICAL) 1.0 else 0.5
+                weightedEnsemble += if (issue.severity == IssueSeverity.CRITICAL) {
+                    CRITICAL_ISSUE_WEIGHT
+                } else {
+                    WARNING_ISSUE_WEIGHT
+                }
             }
         }
-        val ensembleRatePenalty = (weightedEnsemble / effectiveMeasures) * 65.0
-        val ensembleFloorPenalty = (weightedEnsemble * 3.0).coerceAtMost(30.0)
+        val ensembleDensity = weightedEnsemble / effectiveMeasures
+        val totalDensity = harmonyDensity + rhythmDensity
         val safeConf = if (alignmentConfidence.isFinite()) alignmentConfidence.coerceIn(0f, 1f) else 0f
-        val alignmentPenalty = if (totalMeasures > 0 && safeConf < 0.6f) {
-            (0.6f - safeConf) * 20.0
+        val alignmentFactor = if (totalMeasures > 0 && safeConf < 0.6f) {
+            exp(-1.5 * (0.6f - safeConf))
         } else {
-            0.0
+            1.0
         }
+        val severeGlobalFactor = exp(
+            -0.015 * (driftExcess - 20.0).coerceAtLeast(0.0) -
+                0.04 * (tempoExcess - 8.0).coerceAtLeast(0.0)
+        )
         val ensembleScore = sanitizeScore(
-            100.0 - ensembleRatePenalty - ensembleFloorPenalty - alignmentPenalty
+            100.0 * exp(-ENSEMBLE_DECAY_K * (ensembleDensity + 0.25 * totalDensity)) *
+                alignmentFactor *
+                severeGlobalFactor
         )
 
         val overall = sanitizeScore(pitchScore * 0.40 + rhythmScore * 0.35 + ensembleScore * 0.25)
@@ -137,6 +167,17 @@ object RehearsalScoreCalculator {
             gradeLabel = grade,
             summaryJa = summaryJa
         )
+    }
+
+    private fun medianOf(values: List<Double>): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) {
+            sorted[mid]
+        } else {
+            0.5 * (sorted[mid - 1] + sorted[mid])
+        }
     }
 
     private fun sanitizeScore(raw: Double): Int {
@@ -177,6 +218,8 @@ object AnalyticsChartGeometry {
     const val PITCH_WARN_CENTS = 15.0
     const val PITCH_CRIT_CENTS = 25.0
     const val TEMPO_TOLERANCE_RATIO = 0.04
+    const val TEMPO_Y_MIN_RATIO = 0.84
+    const val TEMPO_Y_MAX_RATIO = 1.16
 
     /**
      * Maps [measureNumber] in `[minMeasure..maxMeasure]` to an X pixel position inside [bounds].
@@ -256,11 +299,40 @@ object AnalyticsChartGeometry {
     }
 
     /**
-     * Computes a clean Y-axis range `[minBpm, maxBpm]` around [referenceBpm] for the tempo chart.
+     * Applies a 3-measure display median smoother to `(measureNumber, bpm)` points so isolated
+     * single-measure tempo outliers do not stretch or spike the plotted curve.
+     */
+    fun smoothBpmSeries(points: List<Pair<Int, Double>>): List<Pair<Int, Double>> {
+        val valid = points.filter { it.second.isFinite() && it.second > 0.0 }
+        if (valid.size < 3) return valid
+        val out = ArrayList<Pair<Int, Double>>(valid.size)
+        for (i in valid.indices) {
+            val smoothed = if (i == 0 || i == valid.lastIndex) {
+                valid[i].second
+            } else {
+                median3(valid[i - 1].second, valid[i].second, valid[i + 1].second)
+            }
+            out.add(valid[i].first to smoothed)
+        }
+        return out
+    }
+
+    private fun median3(a: Double, b: Double, c: Double): Double =
+        maxOf(minOf(a, b), minOf(maxOf(a, b), c))
+
+    /**
+     * Computes a clean Y-axis range `[minBpm, maxBpm]` around [referenceBpm] for the tempo chart,
+     * tightly clamped to `[referenceBpm * 0.84, referenceBpm * 1.16]` so ±4% corridor labels remain legible.
      */
     fun tempoYRange(localBpms: List<Double>, referenceBpm: Double): Pair<Double, Double> {
         val safeRef = if (referenceBpm.isFinite() && referenceBpm > 0.0) referenceBpm else 120.0
-        val finiteBpms = localBpms.filter { it.isFinite() && it > 0.0 }
+        val minClamp = (safeRef * TEMPO_Y_MIN_RATIO).coerceAtLeast(20.0)
+        val maxClamp = (safeRef * TEMPO_Y_MAX_RATIO).coerceAtLeast(minClamp + 10.0)
+        val finiteBpms = localBpms
+            .asSequence()
+            .filter { it.isFinite() && it > 0.0 }
+            .map { it.coerceIn(minClamp, maxClamp) }
+            .toList()
         val minObserved = finiteBpms.minOrNull() ?: safeRef
         val maxObserved = finiteBpms.maxOrNull() ?: safeRef
         val minSpan = safeRef * 0.10
@@ -269,9 +341,11 @@ object AnalyticsChartGeometry {
             abs(maxObserved - safeRef) + 4.0,
             abs(safeRef - minObserved) + 4.0
         )
-        val low = floor((safeRef - delta) / 5.0) * 5.0
-        val high = ceil((safeRef + delta) / 5.0) * 5.0
-        return low.coerceAtLeast(20.0) to high.coerceAtLeast(low + 20.0)
+        val maxLow = maxOf(minClamp, safeRef - 5.0)
+        val minHigh = minOf(maxClamp, safeRef + 5.0)
+        val low = (floor((safeRef - delta) / 5.0) * 5.0).coerceIn(minClamp, maxLow)
+        val high = (ceil((safeRef + delta) / 5.0) * 5.0).coerceIn(minHigh, maxClamp)
+        return low.coerceAtLeast(20.0) to high.coerceAtLeast(low + 10.0)
     }
 }
 

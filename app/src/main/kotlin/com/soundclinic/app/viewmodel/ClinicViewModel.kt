@@ -917,11 +917,10 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     history = priorHistory
                 )
                 val updatedHistory = runCatching {
-                    sessionRepository.saveSession(
+                    sessionRepository.saveSessionAndList(
                         report = outcome.report,
                         healthScore = healthScore
                     )
-                    sessionRepository.listSummaries()
                 }.getOrElse { priorHistory }
 
                 coroutineContext.ensureActive()
@@ -994,12 +993,15 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     fun navigateHome() {
         sessionOpenJob?.cancel()
         sessionOpenJob = null
+        exportJob?.cancel()
+        exportJob = null
         stopAndResetPlayback()
         _uiState.update {
             it.copy(
                 screen = AppScreen.HOME,
                 selectedMeasureNumber = null,
-                selectedIssueId = null
+                selectedIssueId = null,
+                errorMessageJa = null
             )
         }
     }
@@ -1040,7 +1042,6 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     data class ExportedClinicReport(
         val title: String,
         val markdownText: String,
-        val markdownFile: File,
         val htmlFile: File
     )
 
@@ -1075,9 +1076,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                         exportDir.mkdirs()
                     }
                     val baseName = ClinicReportExporter.buildSafeExportBaseName(report)
-                    val mdFile = File(exportDir, "$baseName.md")
                     val htmlFile = File(exportDir, "$baseName.html")
-                    mdFile.writeText(markdownText, Charsets.UTF_8)
                     htmlFile.writeText(htmlText, Charsets.UTF_8)
                     val displayTitle = report.scoreTitle.ifBlank {
                         effectiveScore?.title?.ifBlank { null }
@@ -1086,7 +1085,6 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     ExportedClinicReport(
                         title = displayTitle,
                         markdownText = markdownText,
-                        markdownFile = mdFile,
                         htmlFile = htmlFile
                     )
                 }
@@ -1172,9 +1170,11 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteSession(sessionId: String) {
         viewModelScope.launch {
-            runCatching { sessionRepository.deleteSession(sessionId) }
-            val updated = runCatching { sessionRepository.listSummaries() }
-                .getOrElse { _uiState.value.sessionHistory.filter { it.id != sessionId } }
+            val updated = runCatching {
+                sessionRepository.deleteSessionAndList(sessionId)
+            }.getOrElse {
+                _uiState.value.sessionHistory.filter { it.id != sessionId }
+            }
             _uiState.update { it.copy(sessionHistory = updated) }
         }
     }
@@ -1239,6 +1239,12 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         val totalPages = pdfRepository.pageCount
         if (totalPages <= 0) return
         val clamped = pageIndex.coerceIn(0, totalPages - 1)
+        val currentState = _uiState.value
+        if (clamped == currentState.pdfCurrentPage &&
+            (currentState.pdfPageBitmap != null || pdfRenderJob?.isActive == true)
+        ) {
+            return
+        }
         _uiState.update { it.copy(pdfCurrentPage = clamped, pdfTotalPages = totalPages) }
 
         pdfRenderJob?.cancel()
@@ -1518,11 +1524,17 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isArchivedReport) return
         val totalPages = pdfRepository.pageCount
         if (totalPages <= 0) return
-        val targetPage = _uiState.value.report
-            ?.pageLayouts
-            ?.firstOrNull { it.measureNumber == measureNumber }
-            ?.pageIndex
-            ?: return
+        val report = _uiState.value.report
+        val layouts = report?.pageLayouts.orEmpty()
+        val targetPage = layouts.firstOrNull { it.measureNumber == measureNumber }?.pageIndex
+            ?: layouts.minByOrNull { kotlin.math.abs(it.measureNumber - measureNumber) }?.pageIndex
+            ?: run {
+                val totalMeasures = report?.totalMeasures?.takeIf { it > 0 }
+                    ?: _uiState.value.scoreDocument?.measures?.size?.takeIf { it > 0 }
+                    ?: return
+                val clampedMeasure = measureNumber.coerceIn(1, totalMeasures)
+                (((clampedMeasure - 1) * totalPages) / totalMeasures).coerceIn(0, totalPages - 1)
+            }
         if (targetPage in 0 until totalPages &&
             (targetPage != _uiState.value.pdfCurrentPage || _uiState.value.pdfPageBitmap == null)
         ) {

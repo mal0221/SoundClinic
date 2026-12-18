@@ -33,7 +33,9 @@ import com.soundclinic.app.ui.components.ChevronLeftIcon
 import com.soundclinic.app.ui.components.InteractiveScoreCanvas
 import com.soundclinic.app.ui.components.MeasureDetailSheet
 import com.soundclinic.app.ui.components.PdfOverlayViewer
+import com.soundclinic.app.ui.components.ScoreCanvasGeometry
 import com.soundclinic.app.ui.components.SwissCategoryTag
+import com.soundclinic.app.ui.components.SwissErrorBanner
 import com.soundclinic.app.ui.components.SwissFilterChip
 import com.soundclinic.app.ui.components.SwissHairlineDivider
 import com.soundclinic.app.ui.components.SwissOutlineButton
@@ -109,6 +111,9 @@ fun FeedbackScreen(
                 ?: 0
             fifths < 0
         }
+    }
+    val rehearsalSections = remember(effectiveScoreDoc) {
+        ScoreCanvasGeometry.extractRehearsalSections(effectiveScoreDoc)
     }
 
     Column(
@@ -189,6 +194,14 @@ fun FeedbackScreen(
             }
         }
         SwissHairlineDivider(color = SwissColors.Ink)
+
+        // Error banner for share / PDF / playback errors
+        state.errorMessageJa?.let { errorMsg ->
+            SwissErrorBanner(
+                message = errorMsg,
+                onDismiss = callbacks.onDismissError
+            )
+        }
 
         // Summary metrics bar
         if (report != null) {
@@ -288,6 +301,7 @@ fun FeedbackScreen(
                         pageLayouts = if (state.isArchivedReport) emptyList() else report?.pageLayouts.orEmpty(),
                         issues = filteredIssues,
                         selectedMeasureNumber = effectiveMeasureNumber,
+                        rehearsalSections = rehearsalSections,
                         onSelectPage = { page ->
                             if (!state.isArchivedReport) {
                                 callbacks.onSelectPdfPage(page)

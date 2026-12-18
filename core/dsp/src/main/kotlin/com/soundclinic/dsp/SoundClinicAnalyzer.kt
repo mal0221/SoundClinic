@@ -654,8 +654,8 @@ class SoundClinicAnalyzer {
             val t = attackTimes[i]
             val prevBound = if (i > 0) 0.5 * (attackTimes[i - 1] + t) else 0.0
             val nextBound = if (i + 1 < attackTimes.size) 0.5 * (t + attackTimes[i + 1]) else Double.POSITIVE_INFINITY
-            val wStart = max(prevBound, t - 0.120)
-            val wEnd = min(nextBound, t + 0.120)
+            val wStart = max(prevBound, t - RhythmDeviationDetector.SPREAD_HALF_WINDOW_SEC)
+            val wEnd = min(nextBound, t + RhythmDeviationDetector.SPREAD_HALF_WINDOW_SEC)
             val spreadMs = rhythmDetector.measureOdfSpreadMs(odf, hopSec, wStart, wEnd, minPeak) ?: continue
             if (spreadMs >= RhythmDeviationDetector.SPREAD_WARN_MS) {
                 val rel = ((t - activeStartSec) / measureDur).coerceIn(0.0, totalMeasures.toDouble() - 1e-6)
