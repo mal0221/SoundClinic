@@ -1,0 +1,44 @@
+# Local assets & sample files (do not push personal/copyrighted media)
+input/
+
+# Git worktrees for isolated worker branches
+.worktrees/
+
+# Local agent harness config
+.agents/
+
+# Android / Gradle
+.gradle/
+build/
+**/build/
+local.properties
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IntelliJ / Android Studio / VSCode
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+
+# Signing / Secrets
+*.jks
+*.keystore
+.env
+.env.*
+
+# OS / Misc
+.DS_Store
+Thumbs.db
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
