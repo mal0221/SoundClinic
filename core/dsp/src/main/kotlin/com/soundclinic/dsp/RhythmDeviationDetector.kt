@@ -7,8 +7,10 @@ import com.soundclinic.model.IssueCategory
 import com.soundclinic.model.IssueSeverity
 import com.soundclinic.model.IssueType
 import com.soundclinic.model.MeasureInfo
+import com.soundclinic.model.MusicTheoryUtil
 import com.soundclinic.model.NoteEvent
 import com.soundclinic.model.ScoreDocument
+import com.soundclinic.model.TimeSignature
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -164,7 +166,7 @@ class RhythmDeviationDetector {
                         attributedParts = emptyList(),
                         attributionConfidence = AttributionConfidence.ENSEMBLE,
                         titleJa = titleVerb,
-                        detailJa = "第${mFirst.number}〜${mLast.number}小節にかけて、指定テンポ♩=${expBpmStr}に対し" +
+                        detailJa = "第${mFirst.number}〜${mLast.number}小節全体にかけて、指定テンポ♩=${expBpmStr}に対し" +
                             "実測♩=${localBpmStr}と約${absPctInt}%${detailVerb}。",
                         adviceJa = advice
                     )
@@ -235,6 +237,11 @@ class RhythmDeviationDetector {
 
             val measure = measureByNumber[snapped.measureNumber] ?: measures.first()
             val expectedTotalParts = attackingGroups.maxOfOrNull { it.partIds.size } ?: attackingParts.size
+            val safeBeat = snapped.beatInMeasure.coerceIn(
+                0.0,
+                (measure.timeSignature.beatsPerMeasure - 1e-4).coerceAtLeast(0.0)
+            )
+            val beatLabel = formatMusicalBeat(safeBeat, measure.timeSignature)
 
             // 1. Ensemble attack spread on multi-part simultaneous attacks
             if (attackingParts.size >= 2 && odf.size >= 5 && snapped.snappedAudioSec != null) {
@@ -273,7 +280,7 @@ class RhythmDeviationDetector {
                             type = IssueType.RHYTHM_ENSEMBLE_SPREAD,
                             severity = severity,
                             measureNumber = snapped.measureNumber,
-                            beatInMeasure = snapped.beatInMeasure,
+                            beatInMeasure = safeBeat,
                             scoreStartSec = snapped.scoreOnsetSec,
                             scoreEndSec = snapped.scoreOnsetSec,
                             audioStartSec = (anchor - halfSpanSec).coerceAtLeast(0.0),
@@ -282,7 +289,7 @@ class RhythmDeviationDetector {
                             attributedParts = attackingParts,
                             attributionConfidence = AttributionConfidence.ENSEMBLE,
                             titleJa = "アタックの縦ずれ・ばらつき（約${spreadInt}ms）",
-                            detailJa = "第${snapped.measureNumber}小節 ${formatBeat(snapped.beatInMeasure)}拍目の同時発音" +
+                            detailJa = "第${snapped.measureNumber}小節 ${beatLabel}の同時発音" +
                                 "（${attackingParts.joinToString("・")}）で、立ち上がりが約${spreadInt}msばらついています。",
                             adviceJa = "発声前の予備ブレス（アウフタクト）の深さとタイミングを視線・呼吸で揃え、子音の発音を一点に集中させてください。"
                         )
@@ -329,7 +336,7 @@ class RhythmDeviationDetector {
                         type = type,
                         severity = severity,
                         measureNumber = snapped.measureNumber,
-                        beatInMeasure = snapped.beatInMeasure,
+                        beatInMeasure = safeBeat,
                         scoreStartSec = snapped.scoreOnsetSec,
                         scoreEndSec = (snapped.scoreOnsetSec + measure.durationSec * 0.1).coerceAtLeast(snapped.scoreOnsetSec),
                         audioStartSec = min(aTime, snapped.gridAudioSec).coerceAtLeast(0.0),
@@ -338,7 +345,7 @@ class RhythmDeviationDetector {
                         attributedParts = if (conf == AttributionConfidence.ENSEMBLE) emptyList() else attackingParts,
                         attributionConfidence = conf,
                         titleJa = "${partLabel}の${titleVerb}",
-                        detailJa = "第${snapped.measureNumber}小節 ${formatBeat(snapped.beatInMeasure)}拍目で、" +
+                        detailJa = "第${snapped.measureNumber}小節 ${beatLabel}で、" +
                             "${partLabel}の入りが基準ビートより約${absMsInt}ms${detailVerb}います。",
                         adviceJa = advice
                     )
@@ -517,14 +524,8 @@ class RhythmDeviationDetector {
         return best
     }
 
-    private fun formatBeat(beat: Double): String {
-        val rounded = beat + 1.0
-        return if (abs(rounded - rounded.roundToInt()) < 0.1) {
-            rounded.roundToInt().toString()
-        } else {
-            String.format(Locale.US, "%.1f", rounded)
-        }
-    }
+    private fun formatMusicalBeat(beatInMeasure: Double, ts: TimeSignature): String =
+        MusicTheoryUtil.formatMusicalBeat(beatInMeasure, ts)
 
     companion object {
         const val SPREAD_HALF_WINDOW_SEC = 0.100

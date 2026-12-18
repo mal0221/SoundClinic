@@ -7,6 +7,7 @@ import com.soundclinic.model.AnalysisReport
 import com.soundclinic.model.AnalysisStage
 import com.soundclinic.model.AttributionConfidence
 import com.soundclinic.model.AudioBuffer
+import com.soundclinic.model.AudioVisualContour
 import com.soundclinic.model.BeatAlignmentPoint
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueCategory
@@ -14,10 +15,13 @@ import com.soundclinic.model.IssueSeverity
 import com.soundclinic.model.IssueType
 import com.soundclinic.model.MeasureDiagnostic
 import com.soundclinic.model.MeasureLayoutBox
+import com.soundclinic.model.MusicTheoryUtil
 import com.soundclinic.model.ScoreDocument
 import com.soundclinic.model.ScoreReferenceTimeline
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -96,8 +100,7 @@ class SoundClinicAnalyzer {
             )
         }
 
-        val salienceExtractor = PitchSalienceExtractor()
-        val salience = salienceExtractor.extract(normalizedAudio)
+        val (salience, onsetResult) = extractSalienceAndOnsetParallel(normalizedAudio)
         onProgress(
             AnalysisProgress(
                 stage = AnalysisStage.FEATURE_EXTRACTION,
@@ -106,9 +109,6 @@ class SoundClinicAnalyzer {
                 messageJa = "アタック（オンセット）特徴を抽出しています..."
             )
         )
-
-        val onsetDetector = PercussiveOnsetDetector()
-        val onsetResult = onsetDetector.extract(normalizedAudio)
         onProgress(
             AnalysisProgress(
                 stage = AnalysisStage.FEATURE_EXTRACTION,
@@ -232,6 +232,16 @@ class SoundClinicAnalyzer {
             alignment = alignment
         )
 
+        val totalScoreSec = max(
+            score.totalDurationSec,
+            score.measures.maxOfOrNull { it.startSec + it.durationSec } ?: 0.0
+        )
+        val visualContour = extractVisualContour(
+            salience = salience,
+            totalScoreSec = totalScoreSec,
+            scoreToAudioSec = alignment::scoreToAudioSec
+        )
+
         onProgress(
             AnalysisProgress(
                 stage = AnalysisStage.DIAGNOSIS,
@@ -256,7 +266,8 @@ class SoundClinicAnalyzer {
             measureDiagnostics = measureDiagnostics,
             alignmentCurve = alignment.alignmentCurve,
             pageLayouts = score.pageLayouts,
-            warnings = warnings
+            warnings = warnings,
+            visualContour = visualContour
         )
     }
 
@@ -328,8 +339,8 @@ class SoundClinicAnalyzer {
             )
         }
 
-        val salienceExtractor = PitchSalienceExtractor()
-        val salience = salienceExtractor.extract(normalizedAudio)
+        val (salience, onsetResult) = extractSalienceAndOnsetParallel(normalizedAudio)
+        val onsetDetector = PercussiveOnsetDetector()
         onProgress(
             AnalysisProgress(
                 stage = AnalysisStage.FEATURE_EXTRACTION,
@@ -338,9 +349,6 @@ class SoundClinicAnalyzer {
                 messageJa = "オンセット特徴を抽出しています..."
             )
         )
-
-        val onsetDetector = PercussiveOnsetDetector()
-        val onsetResult = onsetDetector.extract(normalizedAudio)
         onProgress(
             AnalysisProgress(
                 stage = AnalysisStage.FEATURE_EXTRACTION,
@@ -516,6 +524,12 @@ class SoundClinicAnalyzer {
             )
         }
 
+        val visualContour = extractVisualContour(
+            salience = salience,
+            totalScoreSec = normalizedAudio.durationSec,
+            scoreToAudioSec = { it }
+        )
+
         onProgress(
             AnalysisProgress(
                 stage = AnalysisStage.DIAGNOSIS,
@@ -540,7 +554,8 @@ class SoundClinicAnalyzer {
             measureDiagnostics = measureDiagnostics,
             alignmentCurve = beatCurve,
             pageLayouts = pageLayouts,
-            warnings = warnings
+            warnings = warnings,
+            visualContour = visualContour
         )
     }
 
@@ -599,7 +614,7 @@ class SoundClinicAnalyzer {
                         attributedParts = emptyList(),
                         attributionConfidence = AttributionConfidence.ENSEMBLE,
                         titleJa = if (runDir > 0) "テンポ走り（+${absPctInt}%）" else "テンポモタり（-${absPctInt}%）",
-                        detailJa = "第${runStart}〜${endM}区間（推定小節）で基準テンポ♩=${refStr}に対し実測♩=${localStr}" +
+                        detailJa = "推定第${runStart}〜${endM}小節全体で基準テンポ♩=${refStr}に対し実測♩=${localStr}" +
                             "（約${absPctInt}%${if (runDir > 0) "速い" else "遅い"}）と検出されました。",
                         adviceJa = "ブレスと裏拍のカウントを揃え、基準テンポ♩=${refStr}を一定に保つ意識で歌い通してください。"
                     )
@@ -685,7 +700,7 @@ class SoundClinicAnalyzer {
                     attributedParts = emptyList(),
                     attributionConfidence = AttributionConfidence.ENSEMBLE,
                     titleJa = "アタックの縦ずれ・ばらつき（約${spreadInt}ms）",
-                    detailJa = "第${mNum}区間（${String.format(Locale.US, "%.1f", t)}秒付近）の立ち上がりで、" +
+                    detailJa = "推定第${mNum}小節（${String.format(Locale.US, "%.1f", t)}秒付近）の立ち上がりで、" +
                         "発声の揃いに約${spreadInt}msの幅が観測されました。",
                     adviceJa = "ブレスの吸い終わりと子音の発音をアイコンタクトで揃え、全員が同じ瞬間に母音へ入れるよう練習してください。"
                 )
@@ -799,7 +814,7 @@ class SoundClinicAnalyzer {
                             attributedParts = emptyList(),
                             attributionConfidence = AttributionConfidence.ENSEMBLE,
                             titleJa = "同一音高帯のピッチばらつき（幅約${spreadInt}¢）",
-                            detailJa = "第${m}区間（${String.format(Locale.US, "%.1f", mStart)}秒付近）で、" +
+                            detailJa = "推定第${m}小節（${String.format(Locale.US, "%.1f", mStart)}秒付近）で、" +
                                 "同一音高帯域内の音程の広がりが約${spreadInt}セントに達し、響きが揺れています。",
                             adviceJa = "母音の響きを揃え、ノンビブラートでのロングトーン合わせを行って中心音高を一致させてください。"
                         )
@@ -870,8 +885,7 @@ class SoundClinicAnalyzer {
                 val severity = if (maxAbs >= 25.0) IssueSeverity.CRITICAL else IssueSeverity.WARNING
                 val aStart = (activeStartSec + (mStart - 1) * measureDur).coerceAtLeast(0.0)
                 val aEnd = (activeStartSec + mEnd * measureDur).coerceAtLeast(aStart)
-                val absInt = abs(meanDrift).roundToInt()
-                val signedStr = if (meanDrift < 0) "-${absInt}¢" else "+${absInt}¢"
+                val pitchSummary = MusicTheoryUtil.formatPitchDeviationHumanJa(meanDrift)
 
                 driftIssues.add(
                     ClinicIssue(
@@ -888,9 +902,9 @@ class SoundClinicAnalyzer {
                         deviationCents = meanDrift,
                         attributedParts = emptyList(),
                         attributionConfidence = AttributionConfidence.ENSEMBLE,
-                        titleJa = "アンサンブル全体のピッチドリフト（$signedStr）",
-                        detailJa = "第${mStart}〜${mEnd}区間にかけて、演奏開始時の基準ピッチから" +
-                            "${if (meanDrift < 0) "低下" else "上ずり"}方向へ約${absInt}セントずれています。",
+                        titleJa = "推定第${mStart}〜${mEnd}小節全体のピッチドリフト（${pitchSummary}）",
+                        detailJa = "推定第${mStart}〜${mEnd}小節全体にかけて、演奏開始時の基準ピッチから" +
+                            "${pitchSummary}方向へずれています。",
                         adviceJa = "ブレス後のフレーズ頭で低音の基準音を確認し、ピッチの下降・上ずりを修正してください。"
                     )
                 )
@@ -1057,6 +1071,162 @@ class SoundClinicAnalyzer {
         return robustMedianOrTrimmedMean(finalPool)
     }
 
+    private fun extractSalienceAndOnsetParallel(
+        normalizedAudio: AudioBuffer
+    ): Pair<PitchSalienceResult, OnsetDetectionResult> {
+        val onsetFuture = CompletableFuture.supplyAsync {
+            PercussiveOnsetDetector().extract(normalizedAudio)
+        }
+        try {
+            val salience = PitchSalienceExtractor().extract(normalizedAudio)
+            val onsetResult = onsetFuture.get()
+            return salience to onsetResult
+        } catch (e: InterruptedException) {
+            onsetFuture.cancel(true)
+            Thread.currentThread().interrupt()
+            throw e
+        } catch (e: ExecutionException) {
+            onsetFuture.cancel(true)
+            throw (e.cause ?: e)
+        } catch (t: Throwable) {
+            onsetFuture.cancel(true)
+            throw t
+        } finally {
+            if (!onsetFuture.isDone) {
+                onsetFuture.cancel(true)
+            }
+        }
+    }
+
+    private fun extractVisualContour(
+        salience: PitchSalienceResult,
+        totalScoreSec: Double,
+        scoreToAudioSec: (Double) -> Double
+    ): AudioVisualContour? {
+        if (salience.numFrames == 0 || !totalScoreSec.isFinite() || totalScoreSec <= 0.0) {
+            return null
+        }
+        var peakRms = 0f
+        for (r in salience.frameRms) {
+            if (r.isFinite() && r > peakRms) peakRms = r
+        }
+        if (peakRms < 1e-6f) return null
+
+        var globalMaxSal = 0f
+        for (v in salience.salience) {
+            if (v.isFinite() && v > globalMaxSal) globalMaxSal = v
+        }
+        val activeRmsThresh = max(1e-4f, min(0.015f, peakRms * 0.08f))
+
+        val safeTotalScoreSec = totalScoreSec.coerceAtMost(Float.MAX_VALUE.toDouble())
+        val rawCountDouble = ceil(safeTotalScoreSec / CONTOUR_TARGET_HOP_SEC).coerceAtLeast(1.0)
+        val numPoints = if (rawCountDouble >= MAX_CONTOUR_POINTS.toDouble()) {
+            MAX_CONTOUR_POINTS
+        } else {
+            rawCountDouble.toInt().coerceAtLeast(1)
+        }
+        val effectiveHopSec = if (rawCountDouble > MAX_CONTOUR_POINTS.toDouble()) {
+            safeTotalScoreSec / numPoints.toDouble()
+        } else {
+            CONTOUR_TARGET_HOP_SEC
+        }
+
+        val scoreSecPoints = ArrayList<Float>(numPoints)
+        val rmsEnvelope = ArrayList<Float>(numPoints)
+        val dominantMidiPitches = ArrayList<Float>(numPoints)
+        val pitchConfidence = ArrayList<Float>(numPoints)
+
+        val numBins = PitchSalienceExtractor.NUM_CENT_BINS
+        val salThresh = max(1e-5f, globalMaxSal * 0.05f)
+        val totalAudioSec = salience.numFrames * salience.hopSec
+
+        for (i in 0 until numPoints) {
+            val sSec = (i * effectiveHopSec).coerceIn(0.0, safeTotalScoreSec)
+            val sNext = ((i + 1) * effectiveHopSec).coerceIn(sSec, safeTotalScoreSec)
+            val aStart = scoreToAudioSec(sSec)
+            val aEnd = scoreToAudioSec(sNext).coerceAtLeast(aStart)
+
+            if (!aStart.isFinite() || !aEnd.isFinite() || aStart >= totalAudioSec || aEnd < 0.0) {
+                scoreSecPoints.add(sSec.toFloat().coerceIn(0f, Float.MAX_VALUE))
+                rmsEnvelope.add(0f)
+                dominantMidiPitches.add(Float.NaN)
+                pitchConfidence.add(0f)
+                continue
+            }
+
+            val fLo = kotlin.math.floor(aStart / salience.hopSec).toInt()
+                .coerceIn(0, salience.numFrames - 1)
+            val fHi = kotlin.math.floor((aEnd - 1e-6).coerceAtLeast(aStart) / salience.hopSec).toInt()
+                .coerceIn(fLo, salience.numFrames - 1)
+
+            var binMaxRms = 0f
+            var bestFrame = fLo
+            for (f in fLo..fHi) {
+                val r = salience.frameRms[f]
+                if (r.isFinite() && r > binMaxRms) {
+                    binMaxRms = r
+                    bestFrame = f
+                }
+            }
+            val rmsNorm = (binMaxRms / peakRms).coerceIn(0f, 1f)
+            scoreSecPoints.add(sSec.toFloat())
+            rmsEnvelope.add(rmsNorm)
+
+            if (binMaxRms < activeRmsThresh || globalMaxSal <= 1e-5f) {
+                dominantMidiPitches.add(Float.NaN)
+                pitchConfidence.add(0f)
+                continue
+            }
+
+            val base = bestFrame * numBins
+            var bestBin = -1
+            var peakVal = 0f
+            var sumSal = 0.0
+            for (b in 0 until numBins) {
+                val v = salience.salience[base + b]
+                if (v.isFinite() && v > 0f) {
+                    sumSal += v.toDouble()
+                    if (v > peakVal) {
+                        peakVal = v
+                        bestBin = b
+                    }
+                }
+            }
+
+            if (bestBin < 0 || peakVal <= salThresh || sumSal <= 1e-6) {
+                dominantMidiPitches.add(Float.NaN)
+                pitchConfidence.add(0f)
+                continue
+            }
+
+            val meanSal = (sumSal / numBins.toDouble()).toFloat()
+            val tonality = (peakVal / (peakVal + 8.0f * meanSal)).coerceIn(0f, 1f)
+            if (tonality < CONTOUR_MIN_TONALITY) {
+                dominantMidiPitches.add(Float.NaN)
+                pitchConfidence.add(0f)
+                continue
+            }
+
+            val refinedBin = refineCentBin(salience.salience, base, bestBin)
+            val midi = (PitchSalienceExtractor.BASE_MIDI + refinedBin / PitchSalienceExtractor.BINS_PER_SEMITONE.toDouble())
+                .toFloat()
+                .coerceIn(0f, 127f)
+            val levelFactor = (peakVal / (0.25f * globalMaxSal)).coerceIn(0.20f, 1f)
+            val conf = (tonality * levelFactor).coerceIn(0f, 1f)
+
+            dominantMidiPitches.add(midi)
+            pitchConfidence.add(conf)
+        }
+
+        return AudioVisualContour(
+            hopSec = effectiveHopSec,
+            scoreSecPoints = scoreSecPoints,
+            rmsEnvelope = rmsEnvelope,
+            dominantMidiPitches = dominantMidiPitches,
+            pitchConfidence = pitchConfidence
+        )
+    }
+
     private fun elapsedMs(startNs: Long): Long =
         ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
 
@@ -1067,6 +1237,9 @@ class SoundClinicAnalyzer {
         private const val UNISON_SPREAD_CRIT_CENTS = 42.0
         private const val BPM_OUTLIER_MIN_RATIO = 0.65
         private const val BPM_OUTLIER_MAX_RATIO = 1.50
+        private const val CONTOUR_TARGET_HOP_SEC = 0.050
+        private const val MAX_CONTOUR_POINTS = 6000
+        private const val CONTOUR_MIN_TONALITY = 0.25f
 
         /**
          * Computes the median / 15%–85% trimmed central estimate for per-measure local BPM values,

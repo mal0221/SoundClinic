@@ -24,7 +24,8 @@ data class ClinicIssue(
     val attributionConfidence: AttributionConfidence = AttributionConfidence.ENSEMBLE,
     val titleJa: String,
     val detailJa: String,
-    val adviceJa: String
+    val adviceJa: String,
+    val isMixedHighLow: Boolean = false
 ) {
     init {
         require(id.isNotBlank()) { "ClinicIssue.id must not be blank" }
@@ -90,7 +91,8 @@ data class ClinicIssue(
             attributionConfidence == other.attributionConfidence &&
             titleJa == other.titleJa &&
             detailJa == other.detailJa &&
-            adviceJa == other.adviceJa
+            adviceJa == other.adviceJa &&
+            isMixedHighLow == other.isMixedHighLow
     }
 
     override fun hashCode(): Int {
@@ -115,6 +117,7 @@ data class ClinicIssue(
         result = 31 * result + titleJa.hashCode()
         result = 31 * result + detailJa.hashCode()
         result = 31 * result + adviceJa.hashCode()
+        result = 31 * result + isMixedHighLow.hashCode()
         return result
     }
 }
@@ -233,6 +236,46 @@ data class AnalysisConfig(
 }
 
 /**
+ * Compact visual contour of performed audio aligned onto score time (~20 points/sec)
+ * for piano-roll waveform and pitch overlay rendering.
+ */
+data class AudioVisualContour(
+    val hopSec: Double,
+    val scoreSecPoints: List<Float>,
+    val rmsEnvelope: List<Float>,
+    val dominantMidiPitches: List<Float>,
+    val pitchConfidence: List<Float>
+) {
+    init {
+        require(hopSec.isFinite() && hopSec > 0.0) {
+            "AudioVisualContour.hopSec must be finite and > 0.0, was $hopSec"
+        }
+        val size = scoreSecPoints.size
+        require(rmsEnvelope.size == size) {
+            "AudioVisualContour.rmsEnvelope size (${rmsEnvelope.size}) must match scoreSecPoints ($size)"
+        }
+        require(dominantMidiPitches.size == size) {
+            "AudioVisualContour.dominantMidiPitches size (${dominantMidiPitches.size}) must match scoreSecPoints ($size)"
+        }
+        require(pitchConfidence.size == size) {
+            "AudioVisualContour.pitchConfidence size (${pitchConfidence.size}) must match scoreSecPoints ($size)"
+        }
+        require(scoreSecPoints.all { it.isFinite() && it >= 0f }) {
+            "AudioVisualContour.scoreSecPoints values must be finite and >= 0f"
+        }
+        require(rmsEnvelope.all { it.isFinite() && it in 0f..1f }) {
+            "AudioVisualContour.rmsEnvelope values must be finite and in 0f..1f"
+        }
+        require(dominantMidiPitches.all { it.isNaN() || (it.isFinite() && it in 0f..127f) }) {
+            "AudioVisualContour.dominantMidiPitches values must be NaN or finite in 0f..127f"
+        }
+        require(pitchConfidence.all { it.isFinite() && it in 0f..1f }) {
+            "AudioVisualContour.pitchConfidence values must be finite and in 0f..1f"
+        }
+    }
+}
+
+/**
  * Complete output report produced by a SoundClinic analysis run.
  */
 data class AnalysisReport(
@@ -250,7 +293,8 @@ data class AnalysisReport(
     val measureDiagnostics: List<MeasureDiagnostic>,
     val alignmentCurve: List<BeatAlignmentPoint>,
     val pageLayouts: List<MeasureLayoutBox>,
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    val visualContour: AudioVisualContour? = null
 ) {
     init {
         require(id.isNotBlank()) { "AnalysisReport.id must not be blank" }

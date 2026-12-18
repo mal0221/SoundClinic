@@ -1,12 +1,14 @@
 package com.soundclinic.dsp
 
 import com.soundclinic.model.AudioBuffer
+import java.util.concurrent.ForkJoinTask
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.log2
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -41,7 +43,9 @@ class PercussiveOnsetDetector {
     /**
      * Extracts the 10 ms SuperFlux onset detection function (`odf`) and adaptive-threshold onset peaks.
      */
-    fun extract(audio: AudioBuffer): OnsetDetectionResult {
+    fun extract(audio: AudioBuffer): OnsetDetectionResult = extractInternal(audio, parallel = true)
+
+    internal fun extractInternal(audio: AudioBuffer, parallel: Boolean): OnsetDetectionResult {
         val audio16k = if (audio.sampleRate == SAMPLE_RATE) {
             audio
         } else {
@@ -61,61 +65,48 @@ class PercussiveOnsetDetector {
             return OnsetDetectionResult(numFrames, HOP_SEC, odf, DoubleArray(0))
         }
 
-        hpss.reset()
-        val rawMag = FloatArray(numSpectrumBins)
-        val percMag = FloatArray(numSpectrumBins)
-        val prevLogMag = FloatArray(numSpectrumBins)
-        val currLogMag = FloatArray(numSpectrumBins)
-
-        // Store normalized rawMag alongside HPSS latency (halfT = 4) so harmonic note entrances
-        // from silence are preserved while vibrato/sustained tones are suppressed by SuperFlux & HPSS.
-        val latency = hpss.temporalKernel / 2
-        val rawRingSize = latency + 1
-        val rawMagRing = Array(rawRingSize) { FloatArray(numSpectrumBins) }
-        var ringWrite = 0
-        var ringRead = 0
-        var outFrame = 0
-        var hasPrev = false
-
-        val halfFft = FFT_SIZE ushr 1
         val scale = windowSumInv * gain
-
-        for (t in 0 until numFrames) {
-            fft.magnitudeSpectrumFromPcm(samples, t * HOP_SIZE - halfFft, window, rawMag)
-            System.arraycopy(rawMag, 0, rawMagRing[ringWrite], 0, numSpectrumBins)
-            ringWrite = (ringWrite + 1) % rawRingSize
-
-            if (hpss.pushFrame(rawMag, outHarm = null, outPerc = percMag)) {
-                val alignedRaw = rawMagRing[ringRead]
-                ringRead = (ringRead + 1) % rawRingSize
-                odf[outFrame] = computeSuperFluxFrame(
-                    rawMag = alignedRaw,
-                    percMag = percMag,
-                    scale = scale,
-                    prevLogMag = prevLogMag,
-                    currLogMag = currLogMag,
-                    hasPrev = hasPrev
-                )
-                System.arraycopy(currLogMag, minBin, prevLogMag, minBin, maxBin - minBin + 1)
-                hasPrev = true
-                outFrame++
-            }
+        val cpus = Runtime.getRuntime().availableProcessors()
+        val maxWorkers = if (parallel && cpus >= 2 && numFrames >= MIN_PARALLEL_FRAMES) {
+            min(cpus, min(MAX_PARALLEL_WORKERS, numFrames / MIN_CHUNK_FRAMES))
+        } else {
+            1
         }
 
-        while (hpss.flushNext(outHarm = null, outPerc = percMag)) {
-            val alignedRaw = rawMagRing[ringRead]
-            ringRead = (ringRead + 1) % rawRingSize
-            odf[outFrame] = computeSuperFluxFrame(
-                rawMag = alignedRaw,
-                percMag = percMag,
+        if (maxWorkers <= 1) {
+            extractChunk(
+                samples = samples,
+                numFrames = numFrames,
+                emitStart = 0,
+                emitEnd = numFrames,
                 scale = scale,
-                prevLogMag = prevLogMag,
-                currLogMag = currLogMag,
-                hasPrev = hasPrev
+                workerFft = fft,
+                workerHpss = hpss,
+                outOdf = odf
             )
-            System.arraycopy(currLogMag, minBin, prevLogMag, minBin, maxBin - minBin + 1)
-            hasPrev = true
-            outFrame++
+        } else {
+            val tasks = ArrayList<ForkJoinTask<*>>(maxWorkers)
+            for (w in 0 until maxWorkers) {
+                val emitStart = ((w.toLong() * numFrames) / maxWorkers).toInt()
+                val emitEnd = (((w + 1).toLong() * numFrames) / maxWorkers).toInt()
+                tasks.add(
+                    ForkJoinTask.adapt {
+                        val workerFft = if (w == 0) fft else RealFft(FFT_SIZE)
+                        val workerHpss = if (w == 0) hpss else StreamingHpss.forOnsetBranch(FFT_SIZE, SAMPLE_RATE)
+                        extractChunk(
+                            samples = samples,
+                            numFrames = numFrames,
+                            emitStart = emitStart,
+                            emitEnd = emitEnd,
+                            scale = scale,
+                            workerFft = workerFft,
+                            workerHpss = workerHpss,
+                            outOdf = odf
+                        )
+                    }
+                )
+            }
+            ForkJoinTask.invokeAll(tasks)
         }
 
         val onsetTimes = detectPeaks(odf, HOP_SEC)
@@ -127,6 +118,91 @@ class PercussiveOnsetDetector {
         )
     }
 
+    private fun extractChunk(
+        samples: FloatArray,
+        numFrames: Int,
+        emitStart: Int,
+        emitEnd: Int,
+        scale: Float,
+        workerFft: RealFft,
+        workerHpss: StreamingHpss,
+        outOdf: FloatArray
+    ) {
+        workerHpss.reset()
+        val rawMag = FloatArray(numSpectrumBins)
+        val percMag = FloatArray(numSpectrumBins)
+        val prevLogMag = FloatArray(numSpectrumBins)
+        val currLogMag = FloatArray(numSpectrumBins)
+
+        // Store normalized rawMag alongside HPSS latency (halfT = 4) so harmonic note entrances
+        // from silence are preserved while vibrato/sustained tones are suppressed by SuperFlux & HPSS.
+        val halfT = workerHpss.temporalKernel / 2
+        val rawRingSize = halfT + 1
+        val rawMagRing = Array(rawRingSize) { FloatArray(numSpectrumBins) }
+        var ringWrite = 0
+        var ringRead = 0
+        var hasPrev = false
+
+        val firstNeededLogFrame = if (emitStart > 0) emitStart - 1 else 0
+        val pushStart = (firstNeededLogFrame - halfT).coerceAtLeast(0)
+        val pushEnd = (emitEnd - 1 + halfT).coerceAtMost(numFrames - 1)
+        val halfFft = FFT_SIZE ushr 1
+        var emittedGlobal = pushStart
+
+        for (t in pushStart..pushEnd) {
+            workerFft.magnitudeSpectrumFromPcm(samples, t * HOP_SIZE - halfFft, window, rawMag)
+            System.arraycopy(rawMag, 0, rawMagRing[ringWrite], 0, numSpectrumBins)
+            ringWrite = (ringWrite + 1) % rawRingSize
+
+            val needLogFrame = emittedGlobal in firstNeededLogFrame until emitEnd
+            if (workerHpss.pushFrame(rawMag, outHarm = null, outPerc = if (needLogFrame) percMag else null)) {
+                val alignedRaw = rawMagRing[ringRead]
+                ringRead = (ringRead + 1) % rawRingSize
+                if (needLogFrame) {
+                    val odfVal = computeSuperFluxFrame(
+                        rawMag = alignedRaw,
+                        percMag = percMag,
+                        scale = scale,
+                        prevLogMag = prevLogMag,
+                        currLogMag = currLogMag,
+                        hasPrev = hasPrev
+                    )
+                    if (emittedGlobal >= emitStart) {
+                        outOdf[emittedGlobal] = odfVal
+                    }
+                    System.arraycopy(currLogMag, minBin, prevLogMag, minBin, maxBin - minBin + 1)
+                    hasPrev = true
+                }
+                emittedGlobal++
+            }
+        }
+
+        while (emittedGlobal < emitEnd) {
+            val needLogFrame = emittedGlobal >= firstNeededLogFrame
+            if (!workerHpss.flushNext(outHarm = null, outPerc = if (needLogFrame) percMag else null)) {
+                break
+            }
+            val alignedRaw = rawMagRing[ringRead]
+            ringRead = (ringRead + 1) % rawRingSize
+            if (needLogFrame) {
+                val odfVal = computeSuperFluxFrame(
+                    rawMag = alignedRaw,
+                    percMag = percMag,
+                    scale = scale,
+                    prevLogMag = prevLogMag,
+                    currLogMag = currLogMag,
+                    hasPrev = hasPrev
+                )
+                if (emittedGlobal >= emitStart) {
+                    outOdf[emittedGlobal] = odfVal
+                }
+                System.arraycopy(currLogMag, minBin, prevLogMag, minBin, maxBin - minBin + 1)
+                hasPrev = true
+            }
+            emittedGlobal++
+        }
+    }
+
     private fun computeSuperFluxFrame(
         rawMag: FloatArray,
         percMag: FloatArray,
@@ -135,9 +211,10 @@ class PercussiveOnsetDetector {
         currLogMag: FloatArray,
         hasPrev: Boolean
     ): Float {
+        val scaleD = scale.toDouble()
         for (k in minBin..maxBin) {
-            val blended = (0.5 * rawMag[k].toDouble() + 0.5 * percMag[k].toDouble()) * scale.toDouble()
-            val logVal = if (blended.isFinite() && blended >= 0.0) ln(1.0 + 10.0 * blended).toFloat() else 0f
+            val blended = 0.5 * (rawMag[k].toDouble() + percMag[k].toDouble()) * scaleD
+            val logVal = if (blended.isFinite() && blended > 0.0) ln(1.0 + 10.0 * blended).toFloat() else 0f
             currLogMag[k] = if (logVal.isFinite()) logVal else 0f
         }
         if (!hasPrev) return 0f
@@ -365,6 +442,9 @@ class PercussiveOnsetDetector {
         const val HOP_SEC = HOP_SIZE.toDouble() / SAMPLE_RATE.toDouble() // 0.010 s (100 fps)
 
         private const val MIN_ABS_PEAK = 0.45f
+        private const val MIN_PARALLEL_FRAMES = 800
+        private const val MIN_CHUNK_FRAMES = 256
+        private const val MAX_PARALLEL_WORKERS = 4
 
         /** Refines integer peak index using 3-point parabolic interpolation. */
         internal fun parabolicPeakOffset(arr: FloatArray, idx: Int): Double {

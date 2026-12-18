@@ -1,5 +1,7 @@
 package com.soundclinic.dsp
 
+import com.soundclinic.model.AudioBuffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -77,6 +79,48 @@ class RealFftAndResamplerTest {
         }
 
         assertEquals(n * windowedTimeEnergy, oneSidedEnergy, n * windowedTimeEnergy * 1e-4)
+    }
+
+    @Test
+    fun `packed real-input magnitudeSpectrum and magnitudeSpectrumFromPcm match full complex FFT`() {
+        val rng = Random(2026)
+        for (n in listOf(2, 4, 8, 64, 1024, 4096)) {
+            val fft = RealFft(n)
+            val window = RealFft.periodicHannWindow(n)
+            val frame = FloatArray(n) { rng.nextFloat() * 2f - 1f }
+            val real = FloatArray(n) { i -> frame[i] * window[i] }
+            val imag = FloatArray(n)
+            fft.fft(real, imag)
+
+            val packedMag = FloatArray(n / 2 + 1)
+            fft.magnitudeSpectrum(frame, window, packedMag)
+            for (k in 0..n / 2) {
+                val expected = kotlin.math.hypot(real[k].toDouble(), imag[k].toDouble()).toFloat()
+                assertEquals("Size $n bin $k mismatch", expected, packedMag[k], 1e-2f)
+                assertTrue(abs(expected - packedMag[k]) <= 1e-3f + 1e-5f * expected)
+            }
+
+            // Test magnitudeSpectrumFromPcm with negative startIndex (zero-padding) and in-bounds offset
+            val pcm = FloatArray(n + 17) { rng.nextFloat() * 2f - 1f }
+            for (startIdx in listOf(-n / 3, 0, 7, pcm.size - n / 2)) {
+                val pcmMag = FloatArray(n / 2 + 1)
+                fft.magnitudeSpectrumFromPcm(pcm, startIdx, window, pcmMag)
+                val refRe = FloatArray(n) { i ->
+                    val sIdx = startIdx + i
+                    val s = if (sIdx in pcm.indices) pcm[sIdx] else 0f
+                    s * window[i]
+                }
+                val refIm = FloatArray(n)
+                fft.fft(refRe, refIm)
+                for (k in 0..n / 2) {
+                    val expected = kotlin.math.hypot(refRe[k].toDouble(), refIm[k].toDouble()).toFloat()
+                    assertTrue(
+                        "FromPcm size=$n start=$startIdx bin=$k expected=$expected got=${pcmMag[k]}",
+                        abs(expected - pcmMag[k]) <= 1e-3f + 1e-5f * expected
+                    )
+                }
+            }
+        }
     }
 
     @Test
@@ -169,6 +213,22 @@ class RealFftAndResamplerTest {
     }
 
     @Test
+    fun `StreamingHpss median17 satisfies Zero-One principle across all 131072 binary inputs`() {
+        val buf = FloatArray(17)
+        for (mask in 0 until (1 shl 17)) {
+            var ones = 0
+            for (bit in 0 until 17) {
+                val v = ((mask ushr bit) and 1).toFloat()
+                buf[bit] = v
+                ones += ((mask ushr bit) and 1)
+            }
+            val expected = if (ones >= 9) 1.0f else 0.0f
+            val actual = StreamingHpss.medianInPlace(buf, 17)
+            assertEquals("Zero-One mismatch at mask=$mask", expected, actual, 0f)
+        }
+    }
+
+    @Test
     fun `AudioResampler handles arbitrary rates from 8kHz to 96kHz accurately`() {
         val rates = intArrayOf(8000, 16000, 22050, 96000)
         for (sr in rates) {
@@ -188,5 +248,32 @@ class RealFftAndResamplerTest {
             val detectedHz = peakBin * (16000.0 / 4096.0)
             assertTrue("Expected ~440Hz for sr=$sr, got $detectedHz Hz", abs(detectedHz - 440.0) < 6.0)
         }
+    }
+
+    @Test
+    fun `Parallel chunked PitchSalienceExtractor and PercussiveOnsetDetector match sequential bit-for-bit`() {
+        val sr = 16000
+        val durSec = 12
+        val pcm = FloatArray(sr * durSec) { i ->
+            val t = i.toDouble() / sr
+            val freq = if ((i / 16000) % 2 == 0) 261.63 else 392.00
+            val transient = if (i % 16000 < 200) 0.4 * ((i % 2) * 2 - 1) else 0.0
+            (0.45 * sin(2.0 * PI * freq * t) + 0.2 * sin(4.0 * PI * freq * t) + transient).toFloat()
+        }
+        val audio = AudioBuffer(pcm, sr, "parallel_equiv.wav")
+
+        val pitchSeq = PitchSalienceExtractor().extractInternal(audio, parallel = false)
+        val pitchPar = PitchSalienceExtractor().extractInternal(audio, parallel = true)
+        assertEquals(pitchSeq.numFrames, pitchPar.numFrames)
+        assertArrayEquals(pitchSeq.frameRms, pitchPar.frameRms, 0f)
+        assertArrayEquals(pitchSeq.salience, pitchPar.salience, 0f)
+        assertArrayEquals(pitchSeq.directSemitoneEnergy, pitchPar.directSemitoneEnergy, 0f)
+        assertArrayEquals(pitchSeq.directPeakOffsetCents, pitchPar.directPeakOffsetCents)
+
+        val onsetSeq = PercussiveOnsetDetector().extractInternal(audio, parallel = false)
+        val onsetPar = PercussiveOnsetDetector().extractInternal(audio, parallel = true)
+        assertEquals(onsetSeq.numFrames, onsetPar.numFrames)
+        assertArrayEquals(onsetSeq.odf, onsetPar.odf, 0f)
+        assertArrayEquals(onsetSeq.onsetTimesSec, onsetPar.onsetTimesSec, 0.0)
     }
 }

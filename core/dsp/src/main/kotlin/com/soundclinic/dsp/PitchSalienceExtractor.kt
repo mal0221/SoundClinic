@@ -2,12 +2,14 @@ package com.soundclinic.dsp
 
 import com.soundclinic.model.AudioBuffer
 import com.soundclinic.model.MusicTheoryUtil
+import java.util.concurrent.ForkJoinTask
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.log2
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -106,7 +108,9 @@ class PitchSalienceExtractor {
      * Computes pitch salience and direct fundamental summaries for [audio].
      * Resamples transparently if [audio.sampleRate] differs from 16 kHz.
      */
-    fun extract(audio: AudioBuffer): PitchSalienceResult {
+    fun extract(audio: AudioBuffer): PitchSalienceResult = extractInternal(audio, parallel = true)
+
+    internal fun extractInternal(audio: AudioBuffer, parallel: Boolean): PitchSalienceResult {
         val audio16k = if (audio.sampleRate == SAMPLE_RATE) {
             audio
         } else {
@@ -131,49 +135,51 @@ class PitchSalienceExtractor {
         val directPeakOffsets = ByteArray(numFrames * NUM_SEMITONES) { NO_DIRECT_PEAK }
         val frameRms = FloatArray(numFrames)
 
-        hpss.reset()
-        val rawMag = FloatArray(numSpectrumBins)
-        val harmMag = FloatArray(numSpectrumBins)
-        val whitened = FloatArray(numSpectrumBins)
-        val prefixSum = DoubleArray(numSpectrumBins + 1)
-        val bestDirectAmp = FloatArray(NUM_SEMITONES)
-
-        var outFrame = 0
-        val halfFft = FFT_SIZE ushr 1
-        val halfHop = HOP_SIZE ushr 1
-
-        for (t in 0 until numFrames) {
-            val center = t * HOP_SIZE
-            frameRms[t] = computeLocalRms(samples, center - halfHop, center + halfHop)
-
-            fft.magnitudeSpectrumFromPcm(samples, center - halfFft, window, rawMag)
-            if (hpss.pushFrame(rawMag, outHarm = harmMag, outPerc = null)) {
-                processHarmonicFrame(
-                    harmMag = harmMag,
-                    whitened = whitened,
-                    prefixSum = prefixSum,
-                    bestDirectAmp = bestDirectAmp,
-                    frameIdx = outFrame,
-                    outSalience = salience,
-                    outDirectEnergy = directEnergy,
-                    outDirectOffsets = directPeakOffsets
-                )
-                outFrame++
-            }
+        val cpus = Runtime.getRuntime().availableProcessors()
+        val maxWorkers = if (parallel && cpus >= 2 && numFrames >= MIN_PARALLEL_FRAMES) {
+            min(cpus, min(MAX_PARALLEL_WORKERS, numFrames / MIN_CHUNK_FRAMES))
+        } else {
+            1
         }
 
-        while (hpss.flushNext(outHarm = harmMag, outPerc = null)) {
-            processHarmonicFrame(
-                harmMag = harmMag,
-                whitened = whitened,
-                prefixSum = prefixSum,
-                bestDirectAmp = bestDirectAmp,
-                frameIdx = outFrame,
+        if (maxWorkers <= 1) {
+            extractChunk(
+                samples = samples,
+                numFrames = numFrames,
+                emitStart = 0,
+                emitEnd = numFrames,
+                workerFft = fft,
+                workerHpss = hpss,
                 outSalience = salience,
                 outDirectEnergy = directEnergy,
-                outDirectOffsets = directPeakOffsets
+                outDirectOffsets = directPeakOffsets,
+                outFrameRms = frameRms
             )
-            outFrame++
+        } else {
+            val tasks = ArrayList<ForkJoinTask<*>>(maxWorkers)
+            for (w in 0 until maxWorkers) {
+                val emitStart = ((w.toLong() * numFrames) / maxWorkers).toInt()
+                val emitEnd = (((w + 1).toLong() * numFrames) / maxWorkers).toInt()
+                tasks.add(
+                    ForkJoinTask.adapt {
+                        val workerFft = if (w == 0) fft else RealFft(FFT_SIZE)
+                        val workerHpss = if (w == 0) hpss else StreamingHpss.forPitchBranch(FFT_SIZE, SAMPLE_RATE)
+                        extractChunk(
+                            samples = samples,
+                            numFrames = numFrames,
+                            emitStart = emitStart,
+                            emitEnd = emitEnd,
+                            workerFft = workerFft,
+                            workerHpss = workerHpss,
+                            outSalience = salience,
+                            outDirectEnergy = directEnergy,
+                            outDirectOffsets = directPeakOffsets,
+                            outFrameRms = frameRms
+                        )
+                    }
+                )
+            }
+            ForkJoinTask.invokeAll(tasks)
         }
 
         return PitchSalienceResult(
@@ -184,6 +190,78 @@ class PitchSalienceExtractor {
             directPeakOffsetCents = directPeakOffsets,
             frameRms = frameRms
         )
+    }
+
+    private fun extractChunk(
+        samples: FloatArray,
+        numFrames: Int,
+        emitStart: Int,
+        emitEnd: Int,
+        workerFft: RealFft,
+        workerHpss: StreamingHpss,
+        outSalience: FloatArray,
+        outDirectEnergy: FloatArray,
+        outDirectOffsets: ByteArray,
+        outFrameRms: FloatArray
+    ) {
+        workerHpss.reset()
+        val rawMag = FloatArray(numSpectrumBins)
+        val harmMag = FloatArray(numSpectrumBins)
+        val whitened = FloatArray(numSpectrumBins)
+        val prefixSum = DoubleArray(numSpectrumBins + 1)
+        val bestDirectAmp = FloatArray(NUM_SEMITONES)
+
+        val halfT = workerHpss.temporalKernel / 2
+        val pushStart = (emitStart - halfT).coerceAtLeast(0)
+        val pushEnd = (emitEnd - 1 + halfT).coerceAtMost(numFrames - 1)
+        val halfFft = FFT_SIZE ushr 1
+        val halfHop = HOP_SIZE ushr 1
+
+        var emittedGlobal = pushStart
+        for (t in pushStart..pushEnd) {
+            val center = t * HOP_SIZE
+            if (t in emitStart until emitEnd) {
+                outFrameRms[t] = computeLocalRms(samples, center - halfHop, center + halfHop)
+            }
+
+            workerFft.magnitudeSpectrumFromPcm(samples, center - halfFft, window, rawMag)
+            val needEmit = emittedGlobal in emitStart until emitEnd
+            if (workerHpss.pushFrame(rawMag, outHarm = if (needEmit) harmMag else null, outPerc = null)) {
+                if (needEmit) {
+                    processHarmonicFrame(
+                        harmMag = harmMag,
+                        whitened = whitened,
+                        prefixSum = prefixSum,
+                        bestDirectAmp = bestDirectAmp,
+                        frameIdx = emittedGlobal,
+                        outSalience = outSalience,
+                        outDirectEnergy = outDirectEnergy,
+                        outDirectOffsets = outDirectOffsets
+                    )
+                }
+                emittedGlobal++
+            }
+        }
+
+        while (emittedGlobal < emitEnd) {
+            val needEmit = emittedGlobal >= emitStart
+            if (!workerHpss.flushNext(outHarm = if (needEmit) harmMag else null, outPerc = null)) {
+                break
+            }
+            if (needEmit) {
+                processHarmonicFrame(
+                    harmMag = harmMag,
+                    whitened = whitened,
+                    prefixSum = prefixSum,
+                    bestDirectAmp = bestDirectAmp,
+                    frameIdx = emittedGlobal,
+                    outSalience = outSalience,
+                    outDirectEnergy = outDirectEnergy,
+                    outDirectOffsets = outDirectOffsets
+                )
+            }
+            emittedGlobal++
+        }
     }
 
     private fun processHarmonicFrame(
@@ -267,20 +345,36 @@ class PitchSalienceExtractor {
                 }
             }
 
-            for (h in 1..HARMONIC_COUNT) {
-                val fCand = fPeak / h.toDouble()
+            val peakBaseBinFloat = CENTS_PER_OCTAVE_BINS * log2(fPeak / C2_FREQ_HZ)
+            for (h in 0 until HARMONIC_COUNT) {
+                val fCand = fPeak * INV_HARMONIC[h]
                 if (fCand < MIN_CAND_HZ || fCand > MAX_CAND_HZ) continue
 
-                val binFloat = CENTS_PER_OCTAVE_BINS * log2(fCand / C2_FREQ_HZ)
+                val binFloat = peakBaseBinFloat - HARMONIC_BIN_SHIFTS[h]
                 val centerBin = binFloat.roundToInt()
-                val voteAmp = aPeak * HARMONIC_WEIGHTS[h - 1]
-
                 val bStart = (centerBin - GAUSS_RADIUS_BINS).coerceAtLeast(0)
                 val bEnd = (centerBin + GAUSS_RADIUS_BINS).coerceAtMost(NUM_CENT_BINS - 1)
+                if (bStart > bEnd) continue
+
+                val voteAmp = aPeak * HARMONIC_WEIGHTS[h]
+                val frac = binFloat - centerBin.toDouble()
+                val e0 = exp(INV_TWO_SIGMA_SQ * frac * frac)
+                val stepRatio = exp(-2.0 * INV_TWO_SIGMA_SQ * frac)
+                val invStepRatio = 1.0 / stepRatio
+                var powR = when (bStart - centerBin) {
+                    -3 -> invStepRatio * invStepRatio * invStepRatio
+                    -2 -> invStepRatio * invStepRatio
+                    -1 -> invStepRatio
+                    0 -> 1.0
+                    1 -> stepRatio
+                    2 -> stepRatio * stepRatio
+                    else -> stepRatio * stepRatio * stepRatio
+                }
+                val baseWeight = voteAmp * e0
                 for (b in bStart..bEnd) {
-                    val d = b - binFloat
-                    val gauss = exp(INV_TWO_SIGMA_SQ * d * d)
-                    outSalience[salBase + b] += (voteAmp * gauss).toFloat()
+                    val mIdx = b - centerBin + GAUSS_RADIUS_BINS
+                    outSalience[salBase + b] += (baseWeight * GAUSS_M_EXP[mIdx] * powR).toFloat()
+                    powR *= stepRatio
                 }
             }
         }
@@ -320,6 +414,9 @@ class PitchSalienceExtractor {
         private val B5_MAX_PEAK_HZ: Double = MusicTheoryUtil.midiToFreqHz(BASE_MIDI + NUM_SEMITONES - 0.5)
         private const val CENTS_PER_OCTAVE_BINS = 120.0
         private const val MIN_CAND_HZ = 62.0
+        private const val MIN_PARALLEL_FRAMES = 400
+        private const val MIN_CHUNK_FRAMES = 128
+        private const val MAX_PARALLEL_WORKERS = 8
         private const val MAX_CAND_HZ = 1085.0
         private const val INV_TWO_SIGMA_SQ = -0.5 / (GAUSS_SIGMA_BINS * GAUSS_SIGMA_BINS)
 
@@ -327,6 +424,14 @@ class PitchSalienceExtractor {
             var w = 1.0
             repeat(idx) { w *= HARMONIC_DECAY }
             w
+        }
+        private val INV_HARMONIC = DoubleArray(HARMONIC_COUNT) { idx -> 1.0 / (idx + 1).toDouble() }
+        private val HARMONIC_BIN_SHIFTS = DoubleArray(HARMONIC_COUNT) { idx ->
+            CENTS_PER_OCTAVE_BINS * log2((idx + 1).toDouble())
+        }
+        private val GAUSS_M_EXP = DoubleArray(2 * GAUSS_RADIUS_BINS + 1) { idx ->
+            val m = idx - GAUSS_RADIUS_BINS
+            exp(INV_TWO_SIGMA_SQ * m * m)
         }
 
         /**
