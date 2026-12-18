@@ -33,9 +33,12 @@ import com.soundclinic.model.MeasureDiagnostic
 import com.soundclinic.model.MusicTheoryUtil
 import com.soundclinic.model.ScorePart
 
+import kotlin.math.abs
+
 /**
  * Swiss bottom detail panel docked beneath the score or PDF view when a measure/issue is selected.
- * Provides clinical metrics, Japanese rehearsal advice, and one-touch Recording vs Reference A/B playback.
+ * Provides clinical metrics, Japanese rehearsal advice, slowdown trainer (`0.75x / 0.85x / 1.0x`),
+ * multi-part reference mixer, and one-touch Recording vs Reference A/B playback.
  */
 @Composable
 fun MeasureDetailSheet(
@@ -47,11 +50,14 @@ fun MeasureDetailSheet(
     hasScoreReference: Boolean,
     playback: PlaybackUiState,
     playbackAvailable: Boolean = true,
+    preferFlats: Boolean = false,
     onSelectIssue: (ClinicIssue) -> Unit,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSelectPlaybackSource: (PlaybackSourceUi) -> Unit,
-    onSelectSoloPart: (String?) -> Unit,
+    onToggleReferencePart: (String) -> Unit,
+    onClearReferenceParts: () -> Unit,
+    onSelectPlaybackSpeed: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -145,7 +151,7 @@ fun MeasureDetailSheet(
                 )
 
                 // Crisp 1px hairline metrics strip
-                IssueMetricsRow(issue = activeIssue)
+                IssueMetricsRow(issue = activeIssue, preferFlats = preferFlats)
 
                 if (activeIssue.detailJa.isNotBlank()) {
                     Text(
@@ -244,7 +250,7 @@ fun MeasureDetailSheet(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SwissSolidButton(
                         text = if (playback.isPlaying) "停止" else "再生",
@@ -258,7 +264,7 @@ fun MeasureDetailSheet(
                                 PlayIcon(color = SwissColors.White, size = 12.dp)
                             }
                         },
-                        modifier = Modifier.width(96.dp)
+                        modifier = Modifier.width(84.dp)
                     )
 
                     if (hasScoreReference) {
@@ -278,11 +284,11 @@ fun MeasureDetailSheet(
                                 .height(36.dp)
                                 .border(1.dp, SwissColors.Hairline)
                                 .background(SwissColors.White)
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             Text(
-                                text = "録音再生（楽譜なし）",
+                                text = "録音再生",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SwissColors.InkSecondary,
                                 maxLines = 1,
@@ -290,9 +296,15 @@ fun MeasureDetailSheet(
                             )
                         }
                     }
+
+                    // Swiss slowdown trainer pills (`0.75x` | `0.85x` | `1.0x`)
+                    SpeedSelectorPills(
+                        selectedSpeed = playback.speed,
+                        onSelectSpeed = onSelectPlaybackSpeed
+                    )
                 }
 
-                // Optional part solo selector pills when listening to synthesized reference chord
+                // Multi-part reference mixer pills when listening to synthesized reference chord
                 if (hasScoreReference && playback.source == PlaybackSourceUi.REFERENCE && parts.isNotEmpty()) {
                     Row(
                         modifier = Modifier
@@ -302,20 +314,20 @@ fun MeasureDetailSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "ソロ",
+                            text = "パート",
                             style = MaterialTheme.typography.labelSmall,
                             color = SwissColors.InkSecondary
                         )
                         SwissFilterChip(
                             label = "全パート",
-                            selected = playback.soloPartId == null,
-                            onClick = { onSelectSoloPart(null) }
+                            selected = playback.selectedPartIds.isEmpty(),
+                            onClick = onClearReferenceParts
                         )
                         parts.forEach { part ->
                             SwissFilterChip(
                                 label = part.shortName.ifBlank { part.name },
-                                selected = playback.soloPartId == part.id,
-                                onClick = { onSelectSoloPart(part.id) }
+                                selected = part.id in playback.selectedPartIds,
+                                onClick = { onToggleReferencePart(part.id) }
                             )
                         }
                     }
@@ -325,8 +337,65 @@ fun MeasureDetailSheet(
     }
 }
 
+private val PLAYBACK_SPEED_OPTIONS: List<Pair<Float, String>> = listOf(
+    0.75f to "0.75x",
+    0.85f to "0.85x",
+    1.0f to "1.0x"
+)
+
 @Composable
-private fun IssueMetricsRow(issue: ClinicIssue) {
+private fun SpeedSelectorPills(
+    selectedSpeed: Float,
+    onSelectSpeed: (Float) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .border(1.dp, SwissColors.Ink)
+            .background(SwissColors.White)
+    ) {
+        PLAYBACK_SPEED_OPTIONS.forEachIndexed { index, (speedValue, label) ->
+            val isSelected = abs(selectedSpeed - speedValue) < 0.02f
+            val isSlowMode = speedValue < 0.99f
+            if (index > 0) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(36.dp)
+                        .background(SwissColors.Ink)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .height(36.dp)
+                    .background(
+                        when {
+                            isSelected && isSlowMode -> SwissColors.SwissRed
+                            isSelected -> SwissColors.Ink
+                            else -> SwissColors.White
+                        }
+                    )
+                    .clickable { onSelectSpeed(speedValue) }
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.tabular().copy(
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = if (isSelected) SwissColors.White else SwissColors.Ink,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IssueMetricsRow(
+    issue: ClinicIssue,
+    preferFlats: Boolean
+) {
     val cells = buildList {
         val partText = if (issue.attributedParts.isEmpty()) {
             "全体"
@@ -352,11 +421,11 @@ private fun IssueMetricsRow(issue: ClinicIssue) {
             val expectedNames = issue.expectedMidiPitches
                 .distinct()
                 .sorted()
-                .joinToString(" ") { MusicTheoryUtil.midiToNoteName(it) }
+                .joinToString(" ") { MusicTheoryUtil.midiToNoteName(it, preferFlats) }
             add("基準音" to expectedNames)
         }
         issue.observedMidiPitch?.let { obs ->
-            add("実測音" to MusicTheoryUtil.midiToNoteName(obs))
+            add("実測音" to MusicTheoryUtil.midiToNoteName(obs, preferFlats))
         }
     }
 

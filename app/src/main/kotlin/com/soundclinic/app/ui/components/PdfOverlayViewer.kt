@@ -59,7 +59,8 @@ fun PdfOverlayViewer(
     selectedMeasureNumber: Int?,
     onSelectPage: (Int) -> Unit,
     onSelectMeasure: (Int) -> Unit,
-    onPickPdf: () -> Unit,
+    onPickPdf: (() -> Unit)?,
+    isArchivedReport: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -96,7 +97,7 @@ fun PdfOverlayViewer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val canPrev = currentPage > 0
+                val canPrev = totalPages > 0 && currentPage > 0
                 val canNext = totalPages > 0 && currentPage < totalPages - 1
 
                 Row(
@@ -152,20 +153,30 @@ fun PdfOverlayViewer(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "PDF原譜が読み込まれていません",
+                        text = if (isArchivedReport) {
+                            "履歴アーカイブ閲覧中のため、PDF原譜は表示できません"
+                        } else {
+                            "PDF原譜が読み込まれていません"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = SwissColors.Ink
                     )
                     Text(
-                        text = "PDF原譜を追加すると、各小節の位置に直接診断枠を重ねて表示できます。",
+                        text = if (isArchivedReport) {
+                            "保存された診断レポートは「推移」および「一覧」タブで詳細を確認できます。"
+                        } else {
+                            "PDF原譜を追加すると、各小節の位置に直接診断枠を重ねて表示できます。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = SwissColors.InkSecondary
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    SwissOutlineButton(
-                        text = "PDF原譜を選択",
-                        onClick = onPickPdf
-                    )
+                    if (!isArchivedReport && onPickPdf != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        SwissOutlineButton(
+                            text = "PDF原譜を選択",
+                            onClick = onPickPdf
+                        )
+                    }
                 }
             }
         } else {

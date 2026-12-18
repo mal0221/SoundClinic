@@ -37,7 +37,8 @@ data class PlaybackState(
     val mode: PlaybackSource = PlaybackSource.RECORDING,
     val currentPositionSec: Double = 0.0,
     val segmentStartSec: Double = 0.0,
-    val segmentEndSec: Double = 0.0
+    val segmentEndSec: Double = 0.0,
+    val speed: Float = 1.0f
 )
 
 /**
@@ -56,6 +57,7 @@ class AbAudioPlayer(
     private val isReleased = AtomicBoolean(false)
     private val sessionCounter = AtomicLong(0L)
     private val targetMode = AtomicReference(PlaybackSource.RECORDING)
+    private val targetSpeed = AtomicReference(DEFAULT_SPEED)
     private var activeTrack: AudioTrack? = null
 
     private val playbackJob = AtomicReference<Job?>(null)
@@ -79,7 +81,8 @@ class AbAudioPlayer(
         startSec: Double,
         endSec: Double,
         initialMode: PlaybackSource = PlaybackSource.RECORDING,
-        loop: Boolean = true
+        loop: Boolean = true,
+        playbackSpeed: Float = DEFAULT_SPEED
     ) {
         require(recordingRate > 0) { "recordingRate must be > 0, was $recordingRate" }
         require(referenceRate > 0) { "referenceRate must be > 0, was $referenceRate" }
@@ -87,28 +90,27 @@ class AbAudioPlayer(
         require(endSec.isFinite() && endSec > startSec) { "endSec must be finite and > startSec" }
 
         val outputRate = recordingRate
+        val safeSpeed = sanitizeSpeed(playbackSpeed)
         val segmentDurationSec = endSec - startSec
         val referenceDurationSec = referenceSamples.size.toDouble() / referenceRate.toDouble()
         val referenceStartsAtZero = referenceSamples.isNotEmpty() &&
             startSec > 0.0 &&
             (referenceDurationSec < endSec - 0.05 || referenceDurationSec <= segmentDurationSec + 0.25)
 
-        val totalFrames = (segmentDurationSec * outputRate.toDouble()).toLong()
-            .coerceIn(1L, Int.MAX_VALUE.toLong())
-            .toInt()
-
         synchronized(controlLock) {
             if (isReleased.get()) return
             stopInternalLocked()
             val sessionId = sessionCounter.incrementAndGet()
             targetMode.set(initialMode)
+            targetSpeed.set(safeSpeed)
 
             _state.value = PlaybackState(
                 isPlaying = true,
                 mode = initialMode,
                 currentPositionSec = startSec,
                 segmentStartSec = startSec,
-                segmentEndSec = endSec
+                segmentEndSec = endSec,
+                speed = safeSpeed
             )
 
             val job = scope.launch(start = CoroutineStart.LAZY) {
@@ -123,15 +125,26 @@ class AbAudioPlayer(
                         outputRate = outputRate,
                         startSec = startSec,
                         endSec = endSec,
-                        totalFrames = totalFrames,
                         referenceStartsAtZero = referenceStartsAtZero,
                         initialMode = initialMode,
+                        initialSpeed = safeSpeed,
                         loop = loop
                     )
                 }
             }
             playbackJob.set(job)
             job.start()
+        }
+    }
+
+    /**
+     * Smoothly updates playback speed (`0.5f..1.5f`) in real time without stopping or clicking.
+     */
+    fun setSpeed(speed: Float) {
+        val safeSpeed = sanitizeSpeed(speed)
+        synchronized(controlLock) {
+            targetSpeed.set(safeSpeed)
+            _state.update { it.copy(speed = safeSpeed) }
         }
     }
 
@@ -189,9 +202,9 @@ class AbAudioPlayer(
         outputRate: Int,
         startSec: Double,
         endSec: Double,
-        totalFrames: Int,
         referenceStartsAtZero: Boolean,
         initialMode: PlaybackSource,
+        initialSpeed: Float,
         loop: Boolean
     ) {
         val chunkFrames = (outputRate * CHUNK_DURATION_MS / 1000).coerceAtLeast(128)
@@ -249,11 +262,14 @@ class AbAudioPlayer(
         }
         if (!registered) return
 
+        val segmentDurationSec = (endSec - startSec).coerceAtLeast(1e-6)
         val mixBuffer = FloatArray(chunkFrames)
         val crossfadeStep = 1f / (outputRate * CROSSFADE_DURATION_SEC).coerceAtLeast(1f)
-        val edgeFadeFrames = (outputRate * EDGE_FADE_DURATION_SEC).toInt().coerceAtMost(totalFrames / 4)
+        val speedRampStep = 1f / (outputRate * CROSSFADE_DURATION_SEC).coerceAtLeast(1f)
+        val edgeFadeSec = minOf(EDGE_FADE_DURATION_SEC.toDouble(), segmentDurationSec * 0.25)
         var currentMix = if (initialMode == PlaybackSource.REFERENCE) 1f else 0f
-        var frameOffset = 0
+        var currentSpeed = initialSpeed
+        var relSec = 0.0
         var writtenFrames = 0L
         var completedNaturally = false
 
@@ -261,21 +277,12 @@ class AbAudioPlayer(
             audioTrack.play()
 
             while (isActive && !isReleased.get() && sessionCounter.get() == sessionId) {
-                val framesToRender = if (loop) {
-                    chunkFrames
-                } else {
-                    minOf(chunkFrames, totalFrames - frameOffset)
-                }
-                if (framesToRender <= 0) {
-                    completedNaturally = !loop
-                    break
-                }
-
                 val desiredMix = if (targetMode.get() == PlaybackSource.REFERENCE) 1f else 0f
+                val desiredSpeed = targetSpeed.get()
+                var framesRendered = 0
 
-                for (i in 0 until framesToRender) {
-                    val posFrame = frameOffset
-                    val relSec = posFrame.toDouble() / outputRate.toDouble()
+                for (i in 0 until chunkFrames) {
+                    currentSpeed = stepToward(currentSpeed, desiredSpeed, speedRampStep)
                     val absSec = startSec + relSec
 
                     val recSample = sampleAtTime(recordingSamples, recordingRate, absSec)
@@ -287,11 +294,11 @@ class AbAudioPlayer(
                     var mixed = recSample * (1f - currentMix) + refSample * currentMix
 
                     // Gentle 3 ms edge ramp at segment boundaries to avoid loop/start clicks.
-                    if (edgeFadeFrames > 0) {
+                    if (edgeFadeSec > 0.0) {
                         val env = when {
-                            posFrame < edgeFadeFrames -> posFrame.toFloat() / edgeFadeFrames.toFloat()
-                            posFrame >= totalFrames - edgeFadeFrames ->
-                                ((totalFrames - 1 - posFrame).coerceAtLeast(0)).toFloat() / edgeFadeFrames.toFloat()
+                            relSec < edgeFadeSec -> (relSec / edgeFadeSec).toFloat()
+                            relSec > segmentDurationSec - edgeFadeSec ->
+                                ((segmentDurationSec - relSec).coerceAtLeast(0.0) / edgeFadeSec).toFloat()
                             else -> 1f
                         }
                         mixed *= env
@@ -299,23 +306,34 @@ class AbAudioPlayer(
 
                     val finiteMixed = if (mixed.isFinite()) mixed else 0f
                     mixBuffer[i] = finiteMixed.coerceIn(-1f, 1f)
+                    framesRendered = i + 1
 
-                    frameOffset++
-                    if (frameOffset >= totalFrames) {
+                    val dt = currentSpeed.toDouble() / outputRate.toDouble()
+                    relSec += dt
+                    if (relSec >= segmentDurationSec) {
                         if (loop) {
-                            frameOffset = 0
+                            relSec %= segmentDurationSec
+                            if (!relSec.isFinite() || relSec < 0.0) {
+                                relSec = 0.0
+                            }
                         } else {
+                            relSec = segmentDurationSec
+                            completedNaturally = true
                             break
                         }
                     }
                 }
 
-                val written = audioTrack.write(mixBuffer, 0, framesToRender, AudioTrack.WRITE_BLOCKING)
+                if (framesRendered <= 0) {
+                    completedNaturally = !loop
+                    break
+                }
+
+                val written = audioTrack.write(mixBuffer, 0, framesRendered, AudioTrack.WRITE_BLOCKING)
                 if (written < 0) break
                 writtenFrames += written.toLong()
 
-                val currentPosSec = (startSec + frameOffset.toDouble() / outputRate.toDouble())
-                    .coerceIn(startSec, endSec)
+                val currentPosSec = (startSec + relSec).coerceIn(startSec, endSec)
                 synchronized(controlLock) {
                     if (sessionCounter.get() == sessionId && !isReleased.get()) {
                         _state.update {
@@ -324,14 +342,14 @@ class AbAudioPlayer(
                                 mode = targetMode.get(),
                                 currentPositionSec = currentPosSec,
                                 segmentStartSec = startSec,
-                                segmentEndSec = endSec
+                                segmentEndSec = endSec,
+                                speed = targetSpeed.get()
                             )
                         }
                     }
                 }
 
-                if (!loop && frameOffset >= totalFrames) {
-                    completedNaturally = true
+                if (completedNaturally && !loop) {
                     break
                 }
             }
@@ -433,7 +451,14 @@ class AbAudioPlayer(
         }
     }
 
+    private fun sanitizeSpeed(speed: Float): Float =
+        if (speed.isFinite()) speed.coerceIn(MIN_SPEED, MAX_SPEED) else DEFAULT_SPEED
+
     companion object {
+        const val MIN_SPEED: Float = 0.5f
+        const val MAX_SPEED: Float = 1.5f
+        const val DEFAULT_SPEED: Float = 1.0f
+
         private const val CHUNK_DURATION_MS: Int = 15
         private const val DRAIN_POLL_INTERVAL_MS: Long = 15L
         private const val TAIL_DRAIN_GRACE_MS: Long = 250L
