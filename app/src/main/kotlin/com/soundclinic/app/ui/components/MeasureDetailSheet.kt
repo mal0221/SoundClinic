@@ -259,7 +259,7 @@ fun MeasureDetailSheet(
 
         SwissHairlineDivider()
 
-        // One-Touch A/B Playback Bar (Recording <-> Reference) or Archive Notice
+        // One-Touch 3-Way Playback Bar (`録音` | `重ね聴き` | `お手本`) or Archive Notice
         if (!playbackAvailable) {
             Row(
                 modifier = Modifier
@@ -305,13 +305,14 @@ fun MeasureDetailSheet(
                                 PlayIcon(color = SwissColors.White, size = 12.dp)
                             }
                         },
-                        modifier = Modifier.width(84.dp)
+                        modifier = Modifier.width(80.dp)
                     )
 
                     if (hasScoreReference) {
                         SwissSegmentedSwitch(
                             items = listOf(
                                 PlaybackSourceUi.RECORDING to "録音",
+                                PlaybackSourceUi.MIX to "重ね聴き",
                                 PlaybackSourceUi.REFERENCE to "お手本"
                             ),
                             selected = playback.source,
@@ -337,23 +338,31 @@ fun MeasureDetailSheet(
                             )
                         }
                     }
+                }
 
-                    // Swiss slowdown trainer pills (`0.75x` | `0.85x` | `1.0x`)
+                // Slowdown trainer (`0.75x` | `0.85x` | `1.0x`) + multi-part reference mixer
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     SpeedSelectorPills(
                         selectedSpeed = playback.speed,
                         onSelectSpeed = onSelectPlaybackSpeed
                     )
-                }
 
-                // Multi-part reference mixer pills when listening to synthesized reference chord
-                if (hasScoreReference && playback.source == PlaybackSourceUi.REFERENCE && parts.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    val showReferenceParts = hasScoreReference &&
+                        (playback.source == PlaybackSourceUi.REFERENCE || playback.source == PlaybackSourceUi.MIX) &&
+                        parts.isNotEmpty()
+                    if (showReferenceParts) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(22.dp)
+                                .background(SwissColors.Hairline)
+                        )
                         Text(
                             text = "パート",
                             style = MaterialTheme.typography.labelSmall,

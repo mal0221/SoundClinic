@@ -23,10 +23,39 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Active A/B audio source during comparison playback. */
+/** Active 3-way audio source during comparison playback (`録音` | `重ね聴き` | `お手本`). */
 enum class PlaybackSource {
     RECORDING,
+    MIX,
     REFERENCE
+}
+
+/**
+ * Returns the target `(recordingGain, referenceGain)` pair for [mode].
+ * `MIX` blends recording (`0.62f`) directly over DTW-aligned reference (`0.38f`) without clipping.
+ */
+fun targetGainsForPlaybackSource(mode: PlaybackSource): Pair<Float, Float> = when (mode) {
+    PlaybackSource.RECORDING -> AbAudioPlayer.RECORDING_REC_GAIN to AbAudioPlayer.RECORDING_REF_GAIN
+    PlaybackSource.MIX -> AbAudioPlayer.MIX_REC_GAIN to AbAudioPlayer.MIX_REF_GAIN
+    PlaybackSource.REFERENCE -> AbAudioPlayer.REFERENCE_REC_GAIN to AbAudioPlayer.REFERENCE_REF_GAIN
+}
+
+/**
+ * Pure, JVM-testable 3-way sample mixer combining [rec] and [ref] samples using [targetRecGain]
+ * and [targetRefGain], sanitizing non-finite values and clamping to `[-1f, 1f]` to prevent clipping.
+ */
+fun mixPlaybackSamples(
+    rec: Float,
+    ref: Float,
+    targetRecGain: Float,
+    targetRefGain: Float
+): Float {
+    val safeRec = if (rec.isFinite()) rec else 0f
+    val safeRef = if (ref.isFinite()) ref else 0f
+    val safeRecGain = if (targetRecGain.isFinite()) targetRecGain.coerceIn(0f, 1f) else 0f
+    val safeRefGain = if (targetRefGain.isFinite()) targetRefGain.coerceIn(0f, 1f) else 0f
+    val mixed = safeRec * safeRecGain + safeRef * safeRefGain
+    return if (mixed.isFinite()) mixed.coerceIn(-1f, 1f) else 0f
 }
 
 /**
@@ -264,14 +293,16 @@ class AbAudioPlayer(
             val crossfadeStep = 1f / (outputRate * CROSSFADE_DURATION_SEC).coerceAtLeast(1f)
             val speedRampStep = 1f / (outputRate * CROSSFADE_DURATION_SEC).coerceAtLeast(1f)
             val edgeFadeSec = minOf(EDGE_FADE_DURATION_SEC.toDouble(), segmentDurationSec * 0.25)
-            var currentMix = if (initialMode == PlaybackSource.REFERENCE) 1f else 0f
+            val (initRecGain, initRefGain) = targetGainsForPlaybackSource(initialMode)
+            var currentRecGain = initRecGain
+            var currentRefGain = initRefGain
             var currentSpeed = initialSpeed
             var relSec = 0.0
 
             builtTrack.play()
 
             while (isActive && !isReleased.get() && sessionCounter.get() == sessionId) {
-                val desiredMix = if (targetMode.get() == PlaybackSource.REFERENCE) 1f else 0f
+                val (desiredRecGain, desiredRefGain) = targetGainsForPlaybackSource(targetMode.get())
                 val desiredSpeed = targetSpeed.get()
                 var framesRendered = 0
                 var reachedSegmentEnd = false
@@ -284,9 +315,15 @@ class AbAudioPlayer(
                     val refTimeSec = if (referenceStartsAtZero) relSec else absSec
                     val refSample = sampleAtTime(referenceSamples, referenceRate, refTimeSec)
 
-                    // Smooth 5 ms crossfade without clicks.
-                    currentMix = stepToward(currentMix, desiredMix, crossfadeStep)
-                    var mixed = recSample * (1f - currentMix) + refSample * currentMix
+                    // Smooth 5 ms crossfade without clicks across RECORDING / MIX / REFERENCE.
+                    currentRecGain = stepToward(currentRecGain, desiredRecGain, crossfadeStep)
+                    currentRefGain = stepToward(currentRefGain, desiredRefGain, crossfadeStep)
+                    var mixed = mixPlaybackSamples(
+                        rec = recSample,
+                        ref = refSample,
+                        targetRecGain = currentRecGain,
+                        targetRefGain = currentRefGain
+                    )
 
                     // Gentle 3 ms edge ramp at segment boundaries to avoid loop/start clicks.
                     if (edgeFadeSec > 0.0) {
@@ -461,6 +498,13 @@ class AbAudioPlayer(
         const val MIN_SPEED: Float = 0.5f
         const val MAX_SPEED: Float = 1.5f
         const val DEFAULT_SPEED: Float = 1.0f
+
+        const val RECORDING_REC_GAIN: Float = 1.0f
+        const val RECORDING_REF_GAIN: Float = 0.0f
+        const val MIX_REC_GAIN: Float = 0.62f
+        const val MIX_REF_GAIN: Float = 0.38f
+        const val REFERENCE_REC_GAIN: Float = 0.0f
+        const val REFERENCE_REF_GAIN: Float = 1.0f
 
         private const val CHUNK_DURATION_MS: Int = 15
         private const val DRAIN_POLL_INTERVAL_MS: Long = 15L

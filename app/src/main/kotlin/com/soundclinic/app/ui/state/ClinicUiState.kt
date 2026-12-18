@@ -25,9 +25,10 @@ enum class FeedbackTab {
     ISSUE_LIST
 }
 
-/** Active audio source for one-touch A/B comparison playback. */
+/** Active audio source for one-touch 3-way comparison playback (`録音` | `重ね聴き` | `お手本`). */
 enum class PlaybackSourceUi {
     RECORDING,
+    MIX,
     REFERENCE
 }
 
@@ -67,13 +68,17 @@ data class PitchPipeUiState(
     val isPlaying: Boolean = false
 )
 
-/** Playback state shared between the score playhead and MeasureDetailSheet A/B controls. */
+/** Playback state shared between the score playhead, range loop bar, and MeasureDetailSheet controls. */
 data class PlaybackUiState(
     val isPlaying: Boolean = false,
     val source: PlaybackSourceUi = PlaybackSourceUi.RECORDING,
     val currentSec: Double = 0.0,
     val selectedPartIds: Set<String> = emptySet(),
-    val speed: Float = 1.0f
+    val speed: Float = 1.0f,
+    val loopStartMeasure: Int? = null,
+    val loopEndMeasure: Int? = null,
+    val currentScorePlayheadSec: Double? = null,
+    val currentPlayingMeasure: Int? = null
 )
 
 /**
@@ -143,6 +148,9 @@ data class ClinicUiCallbacks(
     val onToggleReferencePart: (String) -> Unit = {},
     val onClearReferenceParts: () -> Unit = {},
     val onSelectPlaybackSpeed: (Float) -> Unit = {},
+    val onSetLoopRange: (Int, Int) -> Unit = { _, _ -> },
+    val onClearLoopRange: () -> Unit = {},
+    val onToggleRangePlayback: () -> Unit = {},
     val onPlayPitchPipeNote: (Int) -> Unit = {},
     val onPlayOpeningChord: () -> Unit = {},
     val onStopPitchPipe: () -> Unit = {},

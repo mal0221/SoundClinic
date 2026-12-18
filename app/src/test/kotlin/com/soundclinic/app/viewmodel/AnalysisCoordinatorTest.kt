@@ -428,6 +428,126 @@ class AnalysisCoordinatorTest {
         assertEquals(1.0f, progressEvents.last().overallProgress, 1e-4f)
     }
 
+    @Test
+    fun computeMeasureRangeWindow_mapsNormalAndReversedRangesWithAlignmentCurve() {
+        val score = buildSyntheticQuartetScore() // 4 measures x 2.0s = 8.0s total
+        val report = AnalysisReport(
+            id = "rep-range",
+            mode = AnalysisMode.SCORE_GUIDED,
+            scoreTitle = score.title,
+            audioFileName = "rehearsal.m4a",
+            analysisDurationMs = 100L,
+            alignmentConfidence = 0.94f,
+            overallPitchDriftCents = -2.0,
+            averageBpm = 120.0,
+            expectedBpm = 120.0,
+            totalMeasures = 4,
+            issues = emptyList(),
+            measureDiagnostics = emptyList(),
+            alignmentCurve = listOf(
+                BeatAlignmentPoint(0.0, 0.5, 1, 0.0, 120.0, 0.95f),
+                BeatAlignmentPoint(2.0, 2.5, 2, 0.0, 120.0, 0.95f),
+                BeatAlignmentPoint(4.0, 4.5, 3, 0.0, 120.0, 0.95f),
+                BeatAlignmentPoint(6.0, 6.5, 4, 0.0, 120.0, 0.95f),
+                BeatAlignmentPoint(8.0, 8.5, 4, 4.0, 120.0, 0.95f)
+            ),
+            pageLayouts = emptyList()
+        )
+
+        // 1. Normal 4-measure range (m.1..m.4): score [0.0, 8.0], aligned audio [0.5, 8.5].
+        val fullRange = coordinator.computeMeasureRangeWindow(
+            startMeasure = 1,
+            endMeasure = 4,
+            report = report,
+            score = score,
+            audioDurationSec = 9.0
+        )
+        assertEquals(0.0, fullRange.scoreStartSec, 1e-6)
+        assertEquals(8.0, fullRange.scoreEndSec, 1e-6)
+        assertEquals(0.5, fullRange.audioStartSec, 1e-6)
+        assertEquals(8.5, fullRange.audioEndSec, 1e-6)
+
+        // 2. Reversed range (end < start: m.3..m.2) normalizes cleanly to m.2..m.3.
+        val reversed = coordinator.computeMeasureRangeWindow(
+            startMeasure = 3,
+            endMeasure = 2,
+            report = report,
+            score = score,
+            audioDurationSec = 9.0
+        )
+        assertEquals(2.0, reversed.scoreStartSec, 1e-6)
+        assertEquals(6.0, reversed.scoreEndSec, 1e-6)
+        assertEquals(2.5, reversed.audioStartSec, 1e-6)
+        assertEquals(6.5, reversed.audioEndSec, 1e-6)
+    }
+
+    @Test
+    fun computeMeasureRangeWindow_capsSpanAt32MeasuresAndHandlesZeroDurationSafely() {
+        val timeSig = TimeSignature(4, 4)
+        val totalMeasures = 201
+        val measures = (1..totalMeasures).map { num ->
+            MeasureInfo(
+                number = num,
+                startSec = (num - 1) * 2.0,
+                durationSec = 2.0,
+                timeSignature = timeSig,
+                tempoBpm = 120.0
+            )
+        }
+        val longScore = ScoreDocument(
+            title = "Long Choral Piece",
+            format = ScoreFormat.MUSIC_XML,
+            parts = listOf(ScorePart(id = "P1", name = "Soprano", shortName = "Sop")),
+            measures = measures,
+            notes = emptyList(),
+            totalDurationSec = totalMeasures * 2.0
+        )
+        val alignmentCurve = listOf(
+            BeatAlignmentPoint(0.0, 1.0, 1, 0.0, 120.0, 0.9f),
+            BeatAlignmentPoint(totalMeasures * 2.0, totalMeasures * 2.0 + 1.0, totalMeasures, 4.0, 120.0, 0.9f)
+        )
+        val report = AnalysisReport(
+            id = "rep-long",
+            mode = AnalysisMode.SCORE_GUIDED,
+            scoreTitle = longScore.title,
+            audioFileName = "long.m4a",
+            analysisDurationMs = 200L,
+            alignmentConfidence = 0.9f,
+            overallPitchDriftCents = 0.0,
+            averageBpm = 120.0,
+            expectedBpm = 120.0,
+            totalMeasures = totalMeasures,
+            issues = emptyList(),
+            measureDiagnostics = emptyList(),
+            alignmentCurve = alignmentCurve,
+            pageLayouts = emptyList()
+        )
+
+        // Requesting m.1..m.201 must cap safely to 32 measures (m.1..m.32 = 64.0s).
+        val capped = coordinator.computeMeasureRangeWindow(
+            startMeasure = 1,
+            endMeasure = 201,
+            report = report,
+            score = longScore,
+            audioDurationSec = 410.0
+        )
+        assertEquals(0.0, capped.scoreStartSec, 1e-6)
+        assertEquals(AnalysisCoordinator.MAX_LOOP_RANGE_MEASURES * 2.0, capped.scoreEndSec, 1e-6)
+        assertEquals(1.0, capped.audioStartSec, 1e-6)
+        assertEquals(AnalysisCoordinator.MAX_LOOP_RANGE_MEASURES * 2.0 + 1.0, capped.audioEndSec, 1e-6)
+
+        // 0-duration audio must clamp cleanly to 0.0..0.0 without throwing.
+        val zeroAudio = coordinator.computeMeasureRangeWindow(
+            startMeasure = 1,
+            endMeasure = 4,
+            report = report,
+            score = longScore,
+            audioDurationSec = 0.0
+        )
+        assertEquals(0.0, zeroAudio.audioStartSec, 1e-9)
+        assertEquals(0.0, zeroAudio.audioEndSec, 1e-9)
+    }
+
     // -------------------------------------------------------------------------
     // Synthetic Test Fixtures
     // -------------------------------------------------------------------------

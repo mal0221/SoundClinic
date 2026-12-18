@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +63,7 @@ import com.soundclinic.model.NoteEvent
 import com.soundclinic.model.ScoreDocument
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /**
  * Signature Swiss-style interactive vector sheet music canvas.
@@ -121,6 +123,8 @@ fun InteractiveScoreCanvas(
     }
     var sectionJumpNonce by remember { mutableIntStateOf(0) }
     var sectionJumpMeasure by remember { mutableStateOf<Int?>(null) }
+    val scrollScope = rememberCoroutineScope()
+    var lastAutoScrollTarget by remember { mutableIntStateOf(-1) }
 
     // Smoothly bring newly selected measure or explicit section jump into view
     LaunchedEffect(selectedMeasureNumber, sectionJumpNonce, zoom) {
@@ -140,17 +144,31 @@ fun InteractiveScoreCanvas(
         }
     }
 
-    // Track active playhead when playback is running
-    LaunchedEffect(playback.isPlaying, playback.currentSec) {
-        if (!playback.isPlaying || viewportWidthPx <= 0) return@LaunchedEffect
-        val playX = ScoreCanvasGeometry.playheadX(layout, playback.currentSec) ?: return@LaunchedEffect
+    // Smoothly auto-follow active playhead when it approaches the right edge or wraps to loop start
+    val activePlayheadSec = playback.currentScorePlayheadSec ?: playback.currentSec
+    LaunchedEffect(playback.isPlaying, activePlayheadSec) {
+        if (!playback.isPlaying) {
+            lastAutoScrollTarget = -1
+            return@LaunchedEffect
+        }
+        if (viewportWidthPx <= 0) return@LaunchedEffect
+        val playX = ScoreCanvasGeometry.playheadX(layout, activePlayheadSec) ?: return@LaunchedEffect
         val leftVisible = horizontalScroll.value.toFloat()
         val rightVisible = leftVisible + viewportWidthPx
-        if (playX < leftVisible + 40f || playX > rightVisible - 80f) {
-            val desired = (playX - viewportWidthPx * 0.25f)
+        val rightEdgeMargin = maxOf(80f, viewportWidthPx * 0.22f)
+        val needsFollow = playX < leftVisible + 32f || playX > rightVisible - rightEdgeMargin
+        if (needsFollow) {
+            val desired = (playX - viewportWidthPx * 0.18f)
                 .roundToInt()
                 .coerceIn(0, horizontalScroll.maxValue)
-            horizontalScroll.scrollTo(desired)
+            if (abs(desired - horizontalScroll.value) > 12 && abs(desired - lastAutoScrollTarget) > 36) {
+                lastAutoScrollTarget = desired
+                scrollScope.launch {
+                    horizontalScroll.animateScrollTo(desired)
+                }
+            }
+        } else {
+            lastAutoScrollTarget = -1
         }
     }
 
@@ -389,6 +407,88 @@ private fun DrawScope.drawScoreContent(
         end = Offset(visibleRightPx.coerceAtMost(size.width), headerBottomY),
         strokeWidth = strokeHairline
     )
+
+    // 1.5 Active A–B loop span subtle shading + crisp top hairline bracket `[m.A — m.B]`
+    val loopLo = playback.loopStartMeasure
+    val loopHi = playback.loopEndMeasure
+    if (loopLo != null && loopHi != null) {
+        val normLo = minOf(loopLo, loopHi)
+        val normHi = maxOf(loopLo, loopHi)
+        val startSpan = layout.spanForMeasure(normLo)
+        val endSpan = layout.spanForMeasure(normHi)
+        if (startSpan != null && endSpan != null &&
+            endSpan.endX >= visibleLeftPx && startSpan.startX <= visibleRightPx
+        ) {
+            val shadeLeft = startSpan.startX.coerceAtLeast(visibleLeftPx)
+            val shadeRight = endSpan.endX.coerceAtMost(visibleRightPx)
+            if (shadeRight > shadeLeft) {
+                drawRect(
+                    color = SwissColors.Ink.copy(alpha = 0.045f),
+                    topLeft = Offset(shadeLeft, headerBottomY),
+                    size = Size(shadeRight - shadeLeft, stavesBottomY - headerBottomY + 18.dp.toPx())
+                )
+            }
+
+            val bracketColor = if (playback.isPlaying) SwissColors.SwissRed else SwissColors.Ink
+            val bracketY = 1.5.dp.toPx()
+            val tickHeight = 6.dp.toPx()
+            val lineLeft = startSpan.startX.coerceAtLeast(visibleLeftPx)
+            val lineRight = endSpan.endX.coerceAtMost(visibleRightPx)
+            if (lineRight > lineLeft) {
+                drawLine(
+                    color = bracketColor,
+                    start = Offset(lineLeft, bracketY),
+                    end = Offset(lineRight, bracketY),
+                    strokeWidth = 1.5.dp.toPx()
+                )
+            }
+            if (startSpan.startX in visibleLeftPx..visibleRightPx) {
+                drawLine(
+                    color = bracketColor,
+                    start = Offset(startSpan.startX, bracketY),
+                    end = Offset(startSpan.startX, bracketY + tickHeight),
+                    strokeWidth = 1.5.dp.toPx()
+                )
+            }
+            if (endSpan.endX in visibleLeftPx..visibleRightPx) {
+                drawLine(
+                    color = bracketColor,
+                    start = Offset(endSpan.endX, bracketY),
+                    end = Offset(endSpan.endX, bracketY + tickHeight),
+                    strokeWidth = 1.5.dp.toPx()
+                )
+            }
+
+            val bracketLabel = "[${ClinicFormatters.formatMeasureIndex(normLo)} — ${ClinicFormatters.formatMeasureIndex(normHi)}]"
+            val bracketTextStyle = TextStyle(
+                fontFamily = FontFamily.SansSerif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 8.5.sp,
+                color = SwissColors.White,
+                fontFeatureSettings = "tnum"
+            )
+            val measuredBracket = textMeasurer.measure(bracketLabel, bracketTextStyle)
+            val bPadX = 4.dp.toPx()
+            val bPadY = 1.dp.toPx()
+            val bW = measuredBracket.size.width + bPadX * 2
+            val bH = measuredBracket.size.height + bPadY * 2
+            if (endSpan.endX - startSpan.startX >= bW + 4.dp.toPx()) {
+                val maxLabelX = (endSpan.endX - bW - 2.dp.toPx()).coerceAtLeast(startSpan.startX + 2.dp.toPx())
+                val labelX = (startSpan.startX + 2.dp.toPx())
+                    .coerceAtLeast(visibleLeftPx + 4.dp.toPx())
+                    .coerceAtMost(maxLabelX)
+                drawRect(
+                    color = bracketColor,
+                    topLeft = Offset(labelX, bracketY),
+                    size = Size(bW, bH)
+                )
+                drawText(
+                    textLayoutResult = measuredBracket,
+                    topLeft = Offset(labelX + bPadX, bracketY + bPadY)
+                )
+            }
+        }
+    }
 
     // 2. Visible measure spans: selection tint, issue overlays, barlines, numbers, rehearsal & meter
     val visibleSpans = layout.measureSpans.filter { span ->
@@ -667,8 +767,9 @@ private fun DrawScope.drawScoreContent(
     }
 
     // 5. Signature differentiator: 1px Swiss Red vertical playhead + proofreader loupe callout
+    val liveScoreSec = playback.currentScorePlayheadSec ?: playback.currentSec
     val focusX = when {
-        playback.isPlaying -> ScoreCanvasGeometry.playheadX(layout, playback.currentSec)
+        playback.isPlaying -> ScoreCanvasGeometry.playheadX(layout, liveScoreSec)
         selectedIssue != null -> ScoreCanvasGeometry.measureX(
             layout,
             selectedIssue.measureNumber,
@@ -677,14 +778,19 @@ private fun DrawScope.drawScoreContent(
         selectedMeasureNumber != null -> ScoreCanvasGeometry.measureX(layout, selectedMeasureNumber, 0.0)
         else -> null
     }
+    val playheadMeasure = if (playback.isPlaying) {
+        playback.currentPlayingMeasure ?: selectedIssue?.measureNumber ?: selectedMeasureNumber
+    } else {
+        selectedIssue?.measureNumber ?: selectedMeasureNumber
+    }
 
     if (focusX != null && focusX in visibleLeftPx..visibleRightPx) {
         drawPlayheadAndLoupe(
             x = focusX,
             headerBottomY = headerBottomY,
             stavesBottomY = stavesBottomY,
-            selectedMeasureNumber = selectedIssue?.measureNumber ?: selectedMeasureNumber,
-            selectedIssue = selectedIssue,
+            selectedMeasureNumber = playheadMeasure,
+            selectedIssue = if (playback.isPlaying) null else selectedIssue,
             textMeasurer = textMeasurer
         )
     }
