@@ -636,6 +636,7 @@ fun FeedbackScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
+                val availableHeight = maxHeight
                 val showMinimapInPrimaryPane = if (isLandscapeSplitPane) {
                     maxMeasureCount >= 2 && isScoreOrPdfTab
                 } else {
@@ -766,9 +767,9 @@ fun FeedbackScreen(
                 } else {
                     // Portrait phone layout: Spacious Viewport + Expandable MeasureDetailSheet
                     val portraitSheetMaxHeight = if (isDetailExpanded) {
-                        (screenHeight * 0.76f).coerceAtLeast(240.dp)
+                        (availableHeight * 0.78f).coerceAtMost(availableHeight)
                     } else {
-                        minOf(screenHeight * 0.44f, 360.dp).coerceAtLeast(180.dp)
+                        (availableHeight * 0.48f).coerceAtMost(360.dp).coerceAtMost(availableHeight)
                     }
                     Column(modifier = Modifier.fillMaxSize()) {
                         FeedbackPrimaryPane(
@@ -1320,8 +1321,9 @@ private fun TopNIssueLimitSlider(
 ) {
     val minLimit = 5
     val maxCategoryCount = maxOf(harmonyTotalCount, rhythmTotalCount, DEFAULT_MAX_ISSUES_PER_CATEGORY)
+    val sliderMax = maxCategoryCount + 1
     val currentLimit = filterState.maxIssuesPerCategory
-    val sliderPos = (currentLimit ?: maxCategoryCount).coerceIn(minLimit, maxCategoryCount).toFloat()
+    val sliderPos = (currentLimit ?: sliderMax).coerceIn(minLimit, sliderMax).toFloat()
     val isStandardSelected = currentLimit == DEFAULT_MAX_ISSUES_PER_CATEGORY
     val isAllSelected = currentLimit == null
 
@@ -1388,13 +1390,14 @@ private fun TopNIssueLimitSlider(
             Slider(
                 value = sliderPos,
                 onValueChange = { rawValue ->
-                    val rounded = rawValue.roundToInt().coerceIn(minLimit, maxCategoryCount)
-                    val nextLimit = if (rounded >= maxCategoryCount) null else rounded
+                    if (!rawValue.isFinite()) return@Slider
+                    val rounded = rawValue.roundToInt().coerceIn(minLimit, sliderMax)
+                    val nextLimit = if (rounded >= sliderMax) null else rounded
                     if (nextLimit != filterState.maxIssuesPerCategory) {
                         onUpdateFilter(filterState.copy(maxIssuesPerCategory = nextLimit))
                     }
                 },
-                valueRange = minLimit.toFloat()..maxCategoryCount.toFloat(),
+                valueRange = minLimit.toFloat()..sliderMax.toFloat(),
                 colors = SliderDefaults.colors(
                     thumbColor = SwissColors.SwissRed,
                     activeTrackColor = SwissColors.Ink,
@@ -1777,7 +1780,8 @@ private fun MeasureRangeLoopBar(
     val expandedEnd = (endMeasure + 1).coerceAtMost(
         minOf(safeMax, expandedStart + AnalysisCoordinator.MAX_LOOP_RANGE_MEASURES - 1)
     )
-    val canExpandBoth = expandedStart < startMeasure || expandedEnd > endMeasure
+    val canExpandBoth = (endMeasure - startMeasure + 1) < AnalysisCoordinator.MAX_LOOP_RANGE_MEASURES &&
+        (expandedStart < startMeasure || expandedEnd > endMeasure)
     val canShrinkBoth = endMeasure > startMeasure
 
     val sourceShortLabel = when {

@@ -126,6 +126,9 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     private var fullSongHasReferenceAudio: Boolean = false
 
     @Volatile
+    private var latestUserSelectedSource: PlaybackSourceUi = PlaybackSourceUi.RECORDING
+
+    @Volatile
     private var lastAutoSyncedPdfMeasure: Int? = null
 
     private var scoreImportJob: Job? = null
@@ -1059,6 +1062,9 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 coroutineContext.ensureActive()
                 if (runId != analysisRunId.get()) return@launch
 
+                if (outcome.scoreDocument == null) {
+                    latestUserSelectedSource = PlaybackSourceUi.RECORDING
+                }
                 _uiState.update { current ->
                     current.copy(
                         screen = AppScreen.FEEDBACK,
@@ -1578,6 +1584,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     fun selectPlaybackSource(source: PlaybackSourceUi) {
         var needsFullSongRefRestart = false
         var restartMeasure = 1
+        var restartSource = source
         synchronized(playbackLaunchLock) {
             val state = _uiState.value
             val requiresScore = source == PlaybackSourceUi.REFERENCE || source == PlaybackSourceUi.MIX
@@ -1586,6 +1593,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 source
             }
+            latestUserSelectedSource = effectiveSource
             _uiState.update { current ->
                 current.copy(playback = current.playback.copy(source = effectiveSource))
             }
@@ -1596,12 +1604,19 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             if (isPlayingFullSongWithoutRef) {
                 needsFullSongRefRestart = true
                 restartMeasure = state.playback.currentPlayingMeasure ?: 1
+                restartSource = effectiveSource
+                // Immediately stop the old RECORDING-only session inside playbackLaunchLock so it
+                // cannot emit stale RECORDING mode snapshots while reference synthesis is preparing.
+                playbackSessionId.incrementAndGet()
+                playbackPrepJob?.cancel()
+                playbackPrepJob = null
+                player.stop()
             } else {
                 player.switchMode(effectiveSource.toAudioSource())
             }
         }
         if (needsFullSongRefRestart) {
-            startFullSongPlayback(restartMeasure)
+            startFullSongPlayback(restartMeasure, requestedSource = restartSource)
         }
     }
 
@@ -1759,7 +1774,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                             isPlaying = isPlaying,
                             isRangeLoopActive = activeRangeFlag,
                             isFullSongPlaybackActive = activeFullSongFlag,
-                            source = playState.mode.toUiSource(),
+                            source = if (isPlaying) playState.mode.toUiSource() else current.playback.source,
                             currentSec = scoreCursorSec,
                             speed = playState.speed,
                             currentScorePlayheadSec = if (isPlaying) scoreCursorSec else null,
@@ -1821,30 +1836,53 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         targetAudioSec: Double
     ): Double? {
         if (curve.isEmpty() || !targetAudioSec.isFinite()) return null
-        val first = curve.first()
+        val sorted = ensureSortedByAudioSec(curve)
+        val first = sorted.first()
         if (targetAudioSec <= first.audioSec) {
             return (first.scoreSec - (first.audioSec - targetAudioSec)).coerceAtLeast(0.0)
         }
-        val last = curve.last()
+        val last = sorted.last()
         if (targetAudioSec >= last.audioSec) {
             return (last.scoreSec + (targetAudioSec - last.audioSec)).coerceAtLeast(0.0)
         }
         var lo = 0
-        var hi = curve.lastIndex
+        var hi = sorted.lastIndex
         while (lo < hi) {
             val mid = (lo + hi + 1) ushr 1
-            if (curve[mid].audioSec <= targetAudioSec) {
+            if (sorted[mid].audioSec <= targetAudioSec) {
                 lo = mid
             } else {
                 hi = mid - 1
             }
         }
-        val a = curve[lo]
-        val b = curve.getOrNull(lo + 1) ?: return a.scoreSec
+        val a = sorted[lo]
+        val b = sorted.getOrNull(lo + 1) ?: return a.scoreSec
         val denom = b.audioSec - a.audioSec
         if (denom <= 1e-6) return a.scoreSec
         val t = ((targetAudioSec - a.audioSec) / denom).coerceIn(0.0, 1.0)
         return (a.scoreSec + (b.scoreSec - a.scoreSec) * t).coerceAtLeast(0.0)
+    }
+
+    private fun ensureSortedByAudioSec(
+        curve: List<com.soundclinic.model.BeatAlignmentPoint>
+    ): List<com.soundclinic.model.BeatAlignmentPoint> {
+        for (i in 1 until curve.size) {
+            if (curve[i].audioSec < curve[i - 1].audioSec) {
+                return curve.sortedBy { it.audioSec }
+            }
+        }
+        return curve
+    }
+
+    private fun ensureSortedByScoreSec(
+        curve: List<com.soundclinic.model.BeatAlignmentPoint>
+    ): List<com.soundclinic.model.BeatAlignmentPoint> {
+        for (i in 1 until curve.size) {
+            if (curve[i].scoreSec < curve[i - 1].scoreSec) {
+                return curve.sortedBy { it.scoreSec }
+            }
+        }
+        return curve
     }
 
     private fun resolveMaxMeasure(state: ClinicUiState): Int = maxOf(
@@ -1874,8 +1912,9 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         val report = state.report ?: return null
         val curve = report.alignmentCurve
         if (curve.isNotEmpty()) {
-            var matched = curve.first().measureNumber
-            for (pt in curve) {
+            val sortedCurve = ensureSortedByScoreSec(curve)
+            var matched = sortedCurve.first().measureNumber
+            for (pt in sortedCurve) {
                 if (pt.scoreSec <= scoreSec + 1e-6) {
                     matched = pt.measureNumber
                 } else {
@@ -1973,7 +2012,10 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    private fun startFullSongPlayback(startMeasure: Int) {
+    private fun startFullSongPlayback(
+        startMeasure: Int,
+        requestedSource: PlaybackSourceUi = latestUserSelectedSource
+    ) {
         val state = _uiState.value
         if (state.isArchivedReport) return
         val report = state.report ?: return
@@ -1984,11 +2026,14 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val scoreDoc = state.scoreDocument
+        val alignEndToScore = scoreDoc != null && requestedSource != PlaybackSourceUi.RECORDING
         val window = analysisCoordinator.computeFullSongWindow(
             startMeasure = startMeasure,
             report = report,
             score = scoreDoc,
-            audioDurationSec = audio16k.durationSec
+            audioDurationSec = audio16k.durationSec,
+            alignEndToScore = alignEndToScore,
+            maxScoreSpanSec = if (alignEndToScore) MAX_FULL_SONG_REF_SYNTH_SEC else null
         )
         launchPlaybackForWindow(
             window = window,
@@ -1997,7 +2042,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             selectedPartIds = state.playback.selectedPartIds,
             rangeLoopMode = false,
             fullSongMode = true,
-            loop = false
+            loop = false,
+            requestedSource = requestedSource
         )
     }
 
@@ -2008,7 +2054,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         selectedPartIds: Set<String>,
         rangeLoopMode: Boolean,
         fullSongMode: Boolean = false,
-        loop: Boolean = true
+        loop: Boolean = true,
+        requestedSource: PlaybackSourceUi = latestUserSelectedSource
     ) {
         if (window.audioEndSec <= window.audioStartSec) {
             showError("再生範囲が短すぎるため再生できません。")
@@ -2017,7 +2064,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
 
         pitchPipe.stop()
 
-        val requestedSource = _uiState.value.playback.source
+        val reportSnapshot = _uiState.value.report
         val sessionId = synchronized(playbackLaunchLock) {
             playbackPrepJob?.cancel()
             playbackSessionId.incrementAndGet()
@@ -2028,16 +2075,28 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 val shouldSynthesizeRef = scoreDoc != null &&
                     window.scoreEndSec > window.scoreStartSec &&
                     (!fullSongMode || requestedSource != PlaybackSourceUi.RECORDING)
+                var effectiveWindow = window
                 val referenceSamples = if (shouldSynthesizeRef) {
                     val safeEndSec = if (fullSongMode) {
                         minOf(window.scoreEndSec, window.scoreStartSec + MAX_FULL_SONG_REF_SYNTH_SEC)
                     } else {
                         window.scoreEndSec
                     }
+                    if (fullSongMode) {
+                        val mappedAudioEnd = reportSnapshot?.let {
+                            analysisCoordinator.mapScoreSecToAudioSec(it, safeEndSec)
+                        } ?: window.audioEndSec
+                        val minEnd = (window.audioStartSec + 0.1).coerceAtMost(audio16k.durationSec)
+                        val clampedAudioEnd = mappedAudioEnd.coerceIn(minEnd, audio16k.durationSec)
+                        effectiveWindow = window.copy(
+                            audioEndSec = clampedAudioEnd,
+                            scoreEndSec = safeEndSec
+                        )
+                    }
                     ReferenceAudioSynthesizer.synthesizeSnippet(
                         score = scoreDoc!!,
-                        startSec = window.scoreStartSec,
-                        endSec = safeEndSec,
+                        startSec = effectiveWindow.scoreStartSec,
+                        endSec = effectiveWindow.scoreEndSec,
                         sampleRate = REFERENCE_SAMPLE_RATE,
                         soloPartIds = selectedPartIds
                     )
@@ -2050,12 +2109,12 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     if (sessionId == playbackSessionId.get()) {
                         val hasRefAudio = scoreDoc != null && referenceSamples.isNotEmpty()
                         val currentPlaybackSource = if (hasRefAudio) {
-                            _uiState.value.playback.source
+                            latestUserSelectedSource
                         } else {
                             PlaybackSourceUi.RECORDING
                         }
                         val currentSpeed = _uiState.value.playback.speed
-                        activePlaybackWindow = window
+                        activePlaybackWindow = effectiveWindow
                         isRangeLoopPlaybackActive = rangeLoopMode
                         isFullSongPlaybackActive = fullSongMode
                         fullSongHasReferenceAudio = fullSongMode && hasRefAudio
@@ -2074,8 +2133,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                             recordingRate = audio16k.sampleRate,
                             referenceSamples = referenceSamples,
                             referenceRate = REFERENCE_SAMPLE_RATE,
-                            startSec = window.audioStartSec,
-                            endSec = window.audioEndSec,
+                            startSec = effectiveWindow.audioStartSec,
+                            endSec = effectiveWindow.audioEndSec,
                             initialMode = currentPlaybackSource.toAudioSource(),
                             loop = loop,
                             playbackSpeed = currentSpeed,

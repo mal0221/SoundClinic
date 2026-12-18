@@ -443,14 +443,37 @@ class AnalysisCoordinator(
     }
 
     /**
+     * Maps a score timestamp [scoreSec] onto the aligned recording audio timestamp (in seconds)
+     * using [report.alignmentCurve] (defensively sorted by `scoreSec`), or returns [scoreSec]
+     * directly when no alignment curve is present.
+     */
+    fun mapScoreSecToAudioSec(
+        report: AnalysisReport,
+        scoreSec: Double
+    ): Double {
+        if (!scoreSec.isFinite() || scoreSec <= 0.0) return 0.0
+        val curve = report.alignmentCurve
+        if (curve.isEmpty()) return scoreSec
+        val sorted = curve.sortedBy { it.scoreSec }
+        return interpolateAudioTime(sorted, scoreSec).coerceAtLeast(0.0)
+    }
+
+    /**
      * Computes aligned recording and score playback bounds from [startMeasure] through the end
      * of the entire song without the 32-measure loop cap, used for full-song synchronized playback.
+     *
+     * When [alignEndToScore] is `true` (used for `MIX` / `REFERENCE` playback), the audio end
+     * timestamp is tightly locked to the DTW-mapped end of the synthesized score span (optionally
+     * capped by [maxScoreSpanSec]) so trailing recording silence/applause or long-song synthesis
+     * caps never time-stretch the reference audio out of sync.
      */
     fun computeFullSongWindow(
         startMeasure: Int,
         report: AnalysisReport,
         score: ScoreDocument?,
-        audioDurationSec: Double? = null
+        audioDurationSec: Double? = null,
+        alignEndToScore: Boolean = false,
+        maxScoreSpanSec: Double? = null
     ): PlaybackWindow {
         val maxAudioDur = resolveMaxAudioDuration(report, score, audioDurationSec)
         val maxScoreDur = resolveMaxScoreDuration(report, score, maxAudioDur)
@@ -480,7 +503,12 @@ class AnalysisCoordinator(
             val startInfo = sortedScoreMeasures.firstOrNull { it.number >= lo } ?: sortedScoreMeasures.first()
             val lastInfo = sortedScoreMeasures.last()
             val sStart = startInfo.startSec.coerceAtLeast(0.0)
-            val sEnd = maxOf(maxScoreDur, lastInfo.startSec + lastInfo.durationSec, sStart)
+            val fullScoreEnd = maxOf(maxScoreDur, lastInfo.startSec + lastInfo.durationSec, sStart)
+            val sEnd = if (maxScoreSpanSec != null && maxScoreSpanSec.isFinite() && maxScoreSpanSec > 0.0) {
+                minOf(fullScoreEnd, sStart + maxScoreSpanSec)
+            } else {
+                fullScoreEnd
+            }
             rawScoreRange = sStart to sEnd
             val mappedAudio = mapScoreRangeToAudioForMeasures(
                 scoreStartSec = sStart,
@@ -494,7 +522,12 @@ class AnalysisCoordinator(
             } else {
                 mappedAudio.first.coerceAtLeast(0.0)
             }
-            val aEnd = maxOf(mappedAudio.second, maxAudioDur, aStart)
+            val aEnd = if (alignEndToScore) {
+                val minEnd = (aStart + 0.1).coerceAtMost(maxAudioDur)
+                mappedAudio.second.coerceIn(minEnd, maxAudioDur)
+            } else {
+                maxOf(mappedAudio.second, maxAudioDur, aStart)
+            }
             rawAudioRange = aStart to aEnd
         } else {
             val startRange = estimateAudioOnlyMeasureRange(
