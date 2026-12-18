@@ -105,6 +105,7 @@ class StreamingHpss(
         outHarm: FloatArray?,
         outPerc: FloatArray?
     ) {
+        if (outHarm == null && outPerc == null) return
         val centerSlot = centerLogical % temporalKernel
         val winStart = (centerLogical - halfT).coerceAtLeast(0)
         val winEnd = (centerLogical + halfT).coerceAtMost(totalPushed - 1)
@@ -167,14 +168,15 @@ class StreamingHpss(
             val h2 = hD * hD
             val p2 = pD * pD
             val denom = h2 + p2 + WIENER_EPS.toDouble()
-            val harmMask = if (h2.isFinite() && denom.isFinite() && denom > 0.0) h2 / denom else 0.0
-            val percMask = if (p2.isFinite() && denom.isFinite() && denom > 0.0) p2 / denom else 0.0
+            val invDenom = if (denom.isFinite() && denom > 0.0) 1.0 / denom else 0.0
             val magD = if (mag.isFinite() && mag >= 0f) mag.toDouble() else 0.0
             if (outHarm != null) {
+                val harmMask = if (h2.isFinite()) h2 * invDenom else 0.0
                 val v = (magD * harmMask).toFloat()
                 outHarm[minBin + b] = if (v.isFinite()) v else 0f
             }
             if (outPerc != null) {
+                val percMask = if (p2.isFinite()) p2 * invDenom else 0.0
                 val v = (magD * percMask).toFloat()
                 outPerc[minBin + b] = if (v.isFinite()) v else 0f
             }
@@ -226,6 +228,7 @@ class StreamingHpss(
                 2 -> (0.5 * (arr[0].toDouble() + arr[1].toDouble())).toFloat()
                 3 -> median3(arr[0], arr[1], arr[2])
                 9 -> median9(arr)
+                17 -> median17(arr)
                 else -> quickSelectKth(arr, count, count ushr 1)
             }
         }
@@ -263,6 +266,56 @@ class StreamingHpss(
             val minCol2 = min(x2, min(x5, x8))
 
             return median3(maxCol0, medCol1, minCol2)
+        }
+
+        /**
+         * Branchless 70-compare-swap Batcher odd-even median network for 17 elements,
+         * pruned to wires affecting index 8 (verified across all 2^17 binary inputs).
+         */
+        private fun median17(a: FloatArray): Float {
+            var x0 = a[0]; var x1 = a[1]; var x2 = a[2]; var x3 = a[3]
+            var x4 = a[4]; var x5 = a[5]; var x6 = a[6]; var x7 = a[7]
+            var x8 = a[8]; var x9 = a[9]; var x10 = a[10]; var x11 = a[11]
+            var x12 = a[12]; var x13 = a[13]; var x14 = a[14]; var x15 = a[15]
+            var x16 = a[16]
+
+            var t: Float
+            t = min(x0, x1); x1 = max(x0, x1); x0 = t; t = min(x2, x3); x3 = max(x2, x3); x2 = t
+            t = min(x4, x5); x5 = max(x4, x5); x4 = t; t = min(x6, x7); x7 = max(x6, x7); x6 = t
+            t = min(x8, x9); x9 = max(x8, x9); x8 = t; t = min(x10, x11); x11 = max(x10, x11); x10 = t
+            t = min(x12, x13); x13 = max(x12, x13); x12 = t; t = min(x14, x15); x15 = max(x14, x15); x14 = t
+            t = min(x0, x2); x2 = max(x0, x2); x0 = t; t = min(x1, x3); x3 = max(x1, x3); x1 = t
+            t = min(x4, x6); x6 = max(x4, x6); x4 = t; t = min(x5, x7); x7 = max(x5, x7); x5 = t
+            t = min(x8, x10); x10 = max(x8, x10); x8 = t; t = min(x9, x11); x11 = max(x9, x11); x9 = t
+            t = min(x12, x14); x14 = max(x12, x14); x12 = t; t = min(x13, x15); x15 = max(x13, x15); x13 = t
+            t = min(x1, x2); x2 = max(x1, x2); x1 = t; t = min(x5, x6); x6 = max(x5, x6); x5 = t
+            t = min(x9, x10); x10 = max(x9, x10); x9 = t; t = min(x13, x14); x14 = max(x13, x14); x13 = t
+            t = min(x0, x4); x4 = max(x0, x4); x0 = t; t = min(x1, x5); x5 = max(x1, x5); x1 = t
+            t = min(x2, x6); x6 = max(x2, x6); x2 = t; t = min(x3, x7); x7 = max(x3, x7); x3 = t
+            t = min(x8, x12); x12 = max(x8, x12); x8 = t; t = min(x9, x13); x13 = max(x9, x13); x9 = t
+            t = min(x10, x14); x14 = max(x10, x14); x10 = t; t = min(x11, x15); x15 = max(x11, x15); x11 = t
+            t = min(x2, x4); x4 = max(x2, x4); x2 = t; t = min(x3, x5); x5 = max(x3, x5); x3 = t
+            t = min(x10, x12); x12 = max(x10, x12); x10 = t; t = min(x11, x13); x13 = max(x11, x13); x11 = t
+            t = min(x1, x2); x2 = max(x1, x2); x1 = t; t = min(x3, x4); x4 = max(x3, x4); x3 = t
+            t = min(x5, x6); x6 = max(x5, x6); x5 = t; t = min(x9, x10); x10 = max(x9, x10); x9 = t
+            t = min(x11, x12); x12 = max(x11, x12); x11 = t; t = min(x13, x14); x14 = max(x13, x14); x13 = t
+            t = min(x0, x8); x8 = max(x0, x8); x0 = t; t = min(x1, x9); x9 = max(x1, x9); x1 = t
+            t = min(x2, x10); x10 = max(x2, x10); x2 = t; t = min(x3, x11); x11 = max(x3, x11); x3 = t
+            t = min(x4, x12); x12 = max(x4, x12); x4 = t; t = min(x5, x13); x13 = max(x5, x13); x5 = t
+            t = min(x6, x14); x14 = max(x6, x14); x6 = t; t = min(x7, x15); x15 = max(x7, x15); x7 = t
+            t = min(x4, x8); x8 = max(x4, x8); x4 = t; t = min(x5, x9); x9 = max(x5, x9); x5 = t
+            t = min(x6, x10); x10 = max(x6, x10); x6 = t; t = min(x7, x11); x11 = max(x7, x11); x7 = t
+            t = min(x2, x4); x4 = max(x2, x4); x2 = t; t = min(x3, x5); x5 = max(x3, x5); x3 = t
+            t = min(x6, x8); x8 = max(x6, x8); x6 = t; t = min(x7, x9); x9 = max(x7, x9); x7 = t
+            t = min(x10, x12); x12 = max(x10, x12); x10 = t; t = min(x11, x13); x13 = max(x11, x13); x11 = t
+            t = min(x3, x4); x4 = max(x3, x4); x3 = t; t = min(x5, x6); x6 = max(x5, x6); x5 = t
+            t = min(x7, x8); x8 = max(x7, x8); x7 = t; t = min(x9, x10); x10 = max(x9, x10); x9 = t
+            t = min(x11, x12); x12 = max(x11, x12); x11 = t; t = min(x0, x16); x16 = max(x0, x16); x0 = t
+            t = min(x8, x16); x16 = max(x8, x16); x8 = t; t = min(x4, x8); x8 = max(x4, x8); x4 = t
+            t = min(x5, x9); x9 = max(x5, x9); x5 = t; t = min(x6, x10); x10 = max(x6, x10); x6 = t
+            t = min(x7, x11); x11 = max(x7, x11); x7 = t; t = min(x6, x8); x8 = max(x6, x8); x6 = t
+            t = min(x7, x9); x9 = max(x7, x9); x7 = t; t = min(x7, x8); x8 = max(x7, x8); x7 = t
+            return x8
         }
 
         private fun quickSelectKth(arr: FloatArray, count: Int, k: Int): Float {

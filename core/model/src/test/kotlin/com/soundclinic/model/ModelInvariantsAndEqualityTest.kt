@@ -1,7 +1,9 @@
 package com.soundclinic.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -526,5 +528,68 @@ class ModelInvariantsAndEqualityTest {
         assertThrows(IllegalArgumentException::class.java) { baseReport.copy(averageBpm = 0.0) }
         assertThrows(IllegalArgumentException::class.java) { baseReport.copy(averageBpm = Double.NaN) }
         assertThrows(IllegalArgumentException::class.java) { baseReport.copy(expectedBpm = -60.0) }
+    }
+
+    @Test
+    fun `ClinicIssue isMixedHighLow and AudioVisualContour validate invariants and defaults`() {
+        val baseIssue = ClinicIssue(
+            id = "iss-mixed",
+            category = IssueCategory.HARMONY,
+            type = IssueType.HARMONY_UNISON_SPREAD,
+            severity = IssueSeverity.WARNING,
+            measureNumber = 1,
+            beatInMeasure = 0.0,
+            scoreStartSec = 0.0,
+            scoreEndSec = 1.0,
+            audioStartSec = 0.0,
+            audioEndSec = 1.0,
+            titleJa = "高低混在",
+            detailJa = "詳細",
+            adviceJa = "助言"
+        )
+        assertFalse(baseIssue.isMixedHighLow)
+        val mixedIssue = baseIssue.copy(isMixedHighLow = true)
+        assertTrue(mixedIssue.isMixedHighLow)
+        assertNotEquals(baseIssue, mixedIssue)
+        assertNotEquals(baseIssue.hashCode(), mixedIssue.hashCode())
+
+        val contour = AudioVisualContour(
+            hopSec = 0.05,
+            scoreSecPoints = listOf(0.0f, 0.05f, 0.10f),
+            rmsEnvelope = listOf(0.0f, 0.5f, 1.0f),
+            dominantMidiPitches = listOf(Float.NaN, 60.0f, 64.2f),
+            pitchConfidence = listOf(0.0f, 0.85f, 0.92f)
+        )
+        assertEquals(3, contour.scoreSecPoints.size)
+        val contourEqual = contour.copy()
+        assertEquals(contour, contourEqual)
+        assertEquals(contour.hashCode(), contourEqual.hashCode())
+
+        val reportWithNullContour = AnalysisReport(
+            id = "rep-contour-null",
+            mode = AnalysisMode.AUDIO_ONLY,
+            scoreTitle = "Title",
+            audioFileName = "a.wav",
+            analysisDurationMs = 10L,
+            alignmentConfidence = 0.8f,
+            overallPitchDriftCents = null,
+            averageBpm = 120.0,
+            expectedBpm = 120.0,
+            totalMeasures = 1,
+            issues = emptyList(),
+            measureDiagnostics = emptyList(),
+            alignmentCurve = emptyList(),
+            pageLayouts = emptyList()
+        )
+        assertNull(reportWithNullContour.visualContour)
+        assertEquals(contour, reportWithNullContour.copy(visualContour = contour).visualContour)
+
+        assertThrows(IllegalArgumentException::class.java) { contour.copy(hopSec = 0.0) }
+        assertThrows(IllegalArgumentException::class.java) { contour.copy(rmsEnvelope = listOf(0.0f, 0.5f)) }
+        assertThrows(IllegalArgumentException::class.java) { contour.copy(rmsEnvelope = listOf(0.0f, 1.2f, 0.5f)) }
+        assertThrows(IllegalArgumentException::class.java) { contour.copy(pitchConfidence = listOf(0.0f, -0.1f, 0.5f)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            contour.copy(dominantMidiPitches = listOf(Float.NaN, 128.0f, 60.0f))
+        }
     }
 }

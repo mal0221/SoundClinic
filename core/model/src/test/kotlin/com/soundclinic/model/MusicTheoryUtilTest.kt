@@ -89,4 +89,71 @@ class MusicTheoryUtilTest {
         assertThrows(IllegalArgumentException::class.java) { MusicTheoryUtil.midiToFreqHz(-20_000.0) }
         assertThrows(IllegalArgumentException::class.java) { MusicTheoryUtil.midiToFreqHz(Double.NaN) }
     }
+
+    @Test
+    fun `formatMusicalBeat formats 4-4, 2-4, 3-4, 6-8 and safely handles invalid inputs`() {
+        val ts44 = TimeSignature(4, 4)
+        assertEquals("1/4拍目", MusicTheoryUtil.formatMusicalBeat(0.0, ts44))
+        assertEquals("1/4拍目", MusicTheoryUtil.formatMusicalBeat(0.09, ts44))
+        assertEquals("2/4拍目", MusicTheoryUtil.formatMusicalBeat(1.0, ts44))
+        assertEquals("4/4拍目", MusicTheoryUtil.formatMusicalBeat(3.0, ts44))
+        assertEquals("2.5/4拍目", MusicTheoryUtil.formatMusicalBeat(1.5, ts44))
+        assertEquals("14/16拍目", MusicTheoryUtil.formatMusicalBeat(3.25, ts44))
+        assertEquals("2/16拍目", MusicTheoryUtil.formatMusicalBeat(0.25, ts44))
+        assertEquals("16/16拍目", MusicTheoryUtil.formatMusicalBeat(3.9, ts44))
+
+        val ts24 = TimeSignature(2, 4)
+        assertEquals("1/2拍目", MusicTheoryUtil.formatMusicalBeat(0.0, ts24))
+        assertEquals("2/2拍目", MusicTheoryUtil.formatMusicalBeat(1.0, ts24))
+        assertEquals("1.5/2拍目", MusicTheoryUtil.formatMusicalBeat(0.5, ts24))
+        assertEquals("4/8拍目", MusicTheoryUtil.formatMusicalBeat(0.75, ts24))
+        assertEquals("6/8拍目", MusicTheoryUtil.formatMusicalBeat(1.25, ts24))
+
+        val ts34 = TimeSignature(3, 4)
+        assertEquals("1/3拍目", MusicTheoryUtil.formatMusicalBeat(0.0, ts34))
+        assertEquals("2.5/3拍目", MusicTheoryUtil.formatMusicalBeat(1.5, ts34))
+        assertEquals("3/3拍目", MusicTheoryUtil.formatMusicalBeat(2.0, ts34))
+        assertEquals("10/12拍目", MusicTheoryUtil.formatMusicalBeat(2.25, ts34))
+
+        val ts68 = TimeSignature(6, 8)
+        assertEquals("1/6拍目", MusicTheoryUtil.formatMusicalBeat(0.0, ts68))
+        assertEquals("4/6拍目", MusicTheoryUtil.formatMusicalBeat(3.0, ts68))
+        assertEquals("6/12拍目", MusicTheoryUtil.formatMusicalBeat(2.25, ts68))
+
+        // Safe clamping & non-finite handling
+        assertEquals("--", MusicTheoryUtil.formatMusicalBeat(Double.NaN, ts44))
+        assertEquals("--", MusicTheoryUtil.formatMusicalBeat(Double.POSITIVE_INFINITY, ts44))
+        assertEquals("--", MusicTheoryUtil.formatMusicalBeat(Double.NEGATIVE_INFINITY, ts44))
+        assertEquals("1/4拍目", MusicTheoryUtil.formatMusicalBeat(-2.5, ts44))
+        assertEquals("16/16拍目", MusicTheoryUtil.formatMusicalBeat(9.0, ts44))
+        assertEquals("1/4拍目", MusicTheoryUtil.formatMusicalBeat(0.0, numerator = 0, denominator = 3))
+    }
+
+    @Test
+    fun `centsToSemitones and formatPitchDeviationHumanJa format flat, sharp, near-zero, mixed, and NaN`() {
+        assertEquals(0.0, MusicTheoryUtil.centsToSemitones(0.0), 1e-9)
+        assertEquals(-0.32, MusicTheoryUtil.centsToSemitones(-32.0), 1e-9)
+        assertEquals(1.5, MusicTheoryUtil.centsToSemitones(150.0), 1e-9)
+
+        assertEquals("低い（半音約0.3個分 ↓ / -32¢）", MusicTheoryUtil.formatPitchDeviationHumanJa(-32.0))
+        assertEquals("高い（半音約0.4個分 ↑ / +35¢）", MusicTheoryUtil.formatPitchDeviationHumanJa(35.0))
+        assertEquals("低い（半音約0.3個分 ↓）", MusicTheoryUtil.formatPitchDeviationHumanJa(-32.0, includeCents = false))
+        assertEquals("ほぼぴったり", MusicTheoryUtil.formatPitchDeviationHumanJa(3.2))
+        assertEquals("ほぼぴったり", MusicTheoryUtil.formatPitchDeviationHumanJa(-4.9))
+        assertEquals("--", MusicTheoryUtil.formatPitchDeviationHumanJa(Double.NaN))
+        assertEquals("--", MusicTheoryUtil.formatPitchDeviationHumanJa(Double.NEGATIVE_INFINITY))
+
+        assertEquals(
+            "高低が混在（高い声と低い声が入り乱れ） (±70¢)",
+            MusicTheoryUtil.formatPitchDeviationHumanJa(70.0, isMixedHighLow = true)
+        )
+        assertEquals(
+            "高低が混在（高い声と低い声が入り乱れ）",
+            MusicTheoryUtil.formatPitchDeviationHumanJa(70.0, isMixedHighLow = true, includeCents = false)
+        )
+        assertEquals(
+            "高低が混在（高い声と低い声が入り乱れ）",
+            MusicTheoryUtil.formatPitchDeviationHumanJa(Double.NaN, isMixedHighLow = true)
+        )
+    }
 }

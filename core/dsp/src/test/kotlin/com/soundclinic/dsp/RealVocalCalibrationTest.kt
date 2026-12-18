@@ -340,7 +340,7 @@ class RealVocalCalibrationTest {
     }
 
     @Test
-    fun `per-measure prioritization caps harmony slice issues to top 2 and rhythm onset-spread issues to top 1`() {
+    fun `per-measure prioritization caps harmony slice issues to top 4 beat-diverse and rhythm onset-spread issues to top 1`() {
         val sr = 16000
         val bpm = 40.0 // 1 beat = 1.5 s, 4/4 measure = 6.0 s -> 5 distinct 1.2s sustained slices inside Measure 1!
         val measureDur = 6.0
@@ -422,13 +422,14 @@ class RealVocalCalibrationTest {
             it.measureNumber == 1 && it.type != IssueType.HARMONY_CHORD_DRIFT
         }
         assertEquals(
-            "Expected top-2 cap in Measure 1, got $m1HarmonySliceIssues",
-            2,
+            "Expected top-4 beat-diverse cap in Measure 1, got $m1HarmonySliceIssues",
+            4,
             m1HarmonySliceIssues.size
         )
-        assertTrue(
-            "Expected CRITICAL wrong-tone issues to be prioritized over warnings, got $m1HarmonySliceIssues",
-            m1HarmonySliceIssues.all { it.severity == IssueSeverity.CRITICAL && it.type == IssueType.HARMONY_WRONG_TONE }
+        assertEquals(
+            "Expected 2 CRITICAL wrong-tone issues retained among top-4 beat-diverse issues, got $m1HarmonySliceIssues",
+            2,
+            m1HarmonySliceIssues.count { it.severity == IssueSeverity.CRITICAL && it.type == IssueType.HARMONY_WRONG_TONE }
         )
 
         val rhythmIssues = RhythmDeviationDetector().detect(score, alignment, onset, salience, AnalysisConfig())
@@ -444,7 +445,7 @@ class RealVocalCalibrationTest {
     }
 
     @Test
-    fun `HARMONY_CHORD_DRIFT is preserved independently alongside top-2 per-measure slice cap`() {
+    fun `HARMONY_CHORD_DRIFT is preserved independently alongside top-4 per-measure slice cap`() {
         val sr = 16000
         val bpm = 40.0
         val measureDur = 6.0
@@ -497,7 +498,12 @@ class RealVocalCalibrationTest {
         val m1Drift = harmonyResult.issues.filter { it.measureNumber == 1 && it.type == IssueType.HARMONY_CHORD_DRIFT }
         val m1Slice = harmonyResult.issues.filter { it.measureNumber == 1 && it.type != IssueType.HARMONY_CHORD_DRIFT }
         assertEquals("Expected section-level HARMONY_CHORD_DRIFT starting at measure 1", 1, m1Drift.size)
-        assertEquals("Expected top-2 slice issues retained alongside drift in measure 1", 2, m1Slice.size)
+        assertEquals("Expected top-4 beat-diverse slice issues retained alongside drift in measure 1", 4, m1Slice.size)
+        assertEquals(
+            "Expected CRITICAL wrong-tone beats retained in measure 1",
+            2,
+            m1Slice.count { it.severity == IssueSeverity.CRITICAL && it.type == IssueType.HARMONY_WRONG_TONE }
+        )
     }
 
     @Test
