@@ -522,7 +522,9 @@ class FeedbackFilterAndGeometryTest {
 
     @Test
     fun formatters_produceExpectedSwissTabularStrings() {
-        assertEquals("m.052", ClinicFormatters.formatMeasureIndex(52))
+        assertEquals("52小節", ClinicFormatters.formatMeasureIndex(52))
+        assertEquals("52小節", ClinicFormatters.formatMeasureRange(52, 52))
+        assertEquals("52〜56小節", ClinicFormatters.formatMeasureRange(52, 56))
         assertEquals("p.01/23", ClinicFormatters.formatPageIndex(0, 23))
         assertEquals("-24¢", ClinicFormatters.formatCents(-24.2))
         assertEquals("+68ms", ClinicFormatters.formatMs(68.0))
