@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.soundclinic.app.audio.PitchPipeEngine
 import com.soundclinic.app.data.SessionSummary
 import com.soundclinic.app.ui.components.RecordDotIcon
 import com.soundclinic.app.ui.components.StopIcon
@@ -444,6 +446,10 @@ private fun AudioAndRecorderBandContent(
 ) {
     val isCountingIn = countInBeat != null
     val isRecorderBusy = recorder.isRecording || isCountingIn
+    val clampedCountInBpm = targetTempoBpm
+        ?.takeIf { it.isFinite() && it > 0.0 }
+        ?.coerceIn(PitchPipeEngine.MIN_BPM, PitchPipeEngine.MAX_BPM)
+    val countInBpmLabel = ClinicFormatters.formatBpm(clampedCountInBpm ?: PitchPipeEngine.DEFAULT_BPM)
 
     if (audioSummary != null && !isRecorderBusy) {
         Row(
@@ -568,9 +574,8 @@ private fun AudioAndRecorderBandContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val bpmLabel = ClinicFormatters.formatBpm(targetTempoBpm ?: 120.0)
                 Text(
-                    text = bpmLabel,
+                    text = countInBpmLabel,
                     style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.Bold),
                     color = SwissColors.Ink
                 )
@@ -615,9 +620,9 @@ private fun AudioAndRecorderBandContent(
                         maxLines = 1
                     )
                     Text(
-                        text = targetTempoBpm?.let { ClinicFormatters.formatBpm(it) } ?: "120 BPM",
+                        text = countInBpmLabel,
                         style = MaterialTheme.typography.labelSmall.tabular(),
-                        color = if (targetTempoBpm != null) SwissColors.Ink else SwissColors.InkMuted,
+                        color = if (clampedCountInBpm != null) SwissColors.Ink else SwissColors.InkMuted,
                         maxLines = 1
                     )
                 }
@@ -948,7 +953,8 @@ private fun LiveChromaticTunerStrip(
             style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
             color = accentColor,
             maxLines = 1,
-            modifier = Modifier.width(68.dp)
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(min = 68.dp)
         )
         Canvas(
             modifier = Modifier

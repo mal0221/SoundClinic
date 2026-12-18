@@ -48,7 +48,7 @@ class LivePitchDetector(
         offset: Int = 0,
         length: Int = samples.size - offset
     ): LivePitchReading? {
-        if (sampleRate <= 0 || offset < 0 || length < MIN_WINDOW_SIZE || offset + length > samples.size) {
+        if (sampleRate <= 0 || offset < 0 || length < MIN_WINDOW_SIZE || length > samples.size || offset > samples.size - length) {
             return null
         }
         ensureCapacity(length)
@@ -72,7 +72,7 @@ class LivePitchDetector(
         offset: Int = 0,
         length: Int = samples.size - offset
     ): LivePitchReading? {
-        if (sampleRate <= 0 || offset < 0 || length < MIN_WINDOW_SIZE || offset + length > samples.size) {
+        if (sampleRate <= 0 || offset < 0 || length < MIN_WINDOW_SIZE || length > samples.size || offset > samples.size - length) {
             return null
         }
         ensureCapacity(length)

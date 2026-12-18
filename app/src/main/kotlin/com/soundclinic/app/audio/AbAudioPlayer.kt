@@ -274,6 +274,7 @@ class AbAudioPlayer(
                 val desiredMix = if (targetMode.get() == PlaybackSource.REFERENCE) 1f else 0f
                 val desiredSpeed = targetSpeed.get()
                 var framesRendered = 0
+                var reachedSegmentEnd = false
 
                 for (i in 0 until chunkFrames) {
                     currentSpeed = stepToward(currentSpeed, desiredSpeed, speedRampStep)
@@ -312,20 +313,23 @@ class AbAudioPlayer(
                             }
                         } else {
                             relSec = segmentDurationSec
-                            completedNaturally = true
+                            reachedSegmentEnd = true
                             break
                         }
                     }
                 }
 
                 if (framesRendered <= 0) {
-                    completedNaturally = !loop
+                    completedNaturally = !loop && writtenFrames > 0L
                     break
                 }
 
                 val written = builtTrack.write(mixBuffer, 0, framesRendered, AudioTrack.WRITE_BLOCKING)
                 if (written <= 0) break
                 writtenFrames += written.toLong()
+                if (reachedSegmentEnd && !loop) {
+                    completedNaturally = true
+                }
 
                 val currentPosSec = (startSec + relSec).coerceIn(startSec, endSec)
                 synchronized(controlLock) {

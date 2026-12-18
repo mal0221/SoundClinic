@@ -144,6 +144,62 @@ class ClinicReportExporterTest {
         assertTrue(baseName.startsWith("soundclinic_"))
     }
 
+    @Test
+    fun toMarkdown_escapesBackslashPipeAndNewlinesInHotspotAndPartCells() {
+        val trickyMark = "1A | Solo\nLine2 \\| End"
+        val trickyPart = "Lead \\| 1st\r\nSub"
+        val score = ScoreDocument(
+            title = "Markdown Escape Test",
+            format = ScoreFormat.MUSIC_XML,
+            parts = listOf(ScorePart("P1", trickyPart, "Ld")),
+            measures = (1..8).map { num ->
+                MeasureInfo(
+                    number = num,
+                    startSec = (num - 1) * 2.0,
+                    durationSec = 2.0,
+                    timeSignature = TimeSignature(4, 4),
+                    tempoBpm = 120.0,
+                    rehearsalMark = if (num == 5) trickyMark else null
+                )
+            },
+            notes = emptyList(),
+            totalDurationSec = 16.0
+        )
+        val trickyIssue = ClinicIssue(
+            id = "md-escape-1",
+            category = IssueCategory.HARMONY,
+            type = IssueType.HARMONY_FLAT,
+            severity = IssueSeverity.CRITICAL,
+            measureNumber = 6,
+            beatInMeasure = 0.0,
+            scoreStartSec = 10.0,
+            scoreEndSec = 12.0,
+            audioStartSec = 10.0,
+            audioEndSec = 12.0,
+            deviationCents = -35.0,
+            attributedParts = listOf(trickyPart),
+            attributionConfidence = AttributionConfidence.HIGH,
+            titleJa = "音程低下",
+            detailJa = "詳細",
+            adviceJa = "助言"
+        )
+        val report = sampleReport(issues = listOf(trickyIssue))
+        val md = ClinicReportExporter.toMarkdown(report = report, score = score)
+
+        // Backslash must be escaped BEFORE pipe so `\|` becomes `\\\|`, and newlines become spaces
+        val expectedSectionCell = "1A \\| Solo Line2 \\\\\\| End"
+        val expectedPartCell = "Lead \\\\\\| 1st Sub"
+
+        val hotspotRow = md.lines().firstOrNull { it.startsWith("| 01 |") }
+        assertTrue("Expected hotspot row in Markdown:\n$md", hotspotRow != null)
+        assertTrue("Expected escaped section cell in hotspot row: $hotspotRow", hotspotRow!!.contains("| $expectedSectionCell |"))
+        assertTrue("Expected escaped part cell in hotspot primaryCauseJa: $hotspotRow", hotspotRow.contains(expectedPartCell))
+        assertFalse("Hotspot row must not contain raw CR/LF", hotspotRow.contains("\r") || hotspotRow.contains("\n"))
+
+        val partRow = md.lines().firstOrNull { it.startsWith("| $expectedPartCell |") }
+        assertTrue("Expected escaped part summary row in Markdown:\n$md", partRow != null)
+    }
+
     private fun sampleFlatKeyScore(rehearsalMarkA: String = "1A"): ScoreDocument {
         val parts = listOf(
             ScorePart("P1", "Lead", "Lead"),

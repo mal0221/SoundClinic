@@ -3,6 +3,7 @@ package com.soundclinic.dsp
 import com.soundclinic.model.AnalysisConfig
 import com.soundclinic.model.AnalysisMode
 import com.soundclinic.model.AnalysisProgress
+import com.soundclinic.model.AnalysisSensitivity
 import com.soundclinic.model.AttributionConfidence
 import com.soundclinic.model.AudioBuffer
 import com.soundclinic.model.ChordSlice
@@ -549,5 +550,88 @@ class SoundClinicAnalyzerEndToEndTest {
             report.alignmentConfidence < 0.45f
         )
         assertTrue("Expected alignment warning when confidence < 0.45f", report.warnings.isNotEmpty())
+    }
+
+    @Test
+    fun `analyzeAudioOnly honors AnalysisConfig spreadWarnMs and REHEARSAL sensitivity preset`() {
+        val sr = 16000
+        val totalMeasures = 8
+        val beatSec = 0.5 // 120 BPM
+        val pcm = FloatArray((17.0 * sr).toInt())
+        val chord = intArrayOf(48, 55, 60, 64)
+
+        var tCursor = 0.2
+        for (m in 1..totalMeasures) {
+            for (b in 0 until 4) {
+                val bStart = tCursor + b * beatSec
+                val bDur = beatSec - 0.05
+                if (m == 4 && b == 0) {
+                    // Moderate staggered entrance (~78ms total stagger -> ~50..68ms ODF 2*sigma spread):
+                    // flagged under STANDARD (spreadWarnMs=50ms) & STRICT (42ms), forgiven under REHEARSAL (75ms)
+                    for (v in 0 until 4) {
+                        val s = v * 0.026
+                        renderVoiceNote(pcm, sr, bStart + s, bDur - s, chord[v].toDouble(), amplitude = 0.14)
+                    }
+                } else {
+                    for (v in 0 until 4) {
+                        renderVoiceNote(pcm, sr, bStart, bDur, chord[v].toDouble(), amplitude = 0.14)
+                    }
+                }
+            }
+            tCursor += 4 * beatSec
+        }
+
+        val audio = AudioBuffer(pcm, sr, "audio_only_spread_sensitivity.wav")
+        val analyzer = SoundClinicAnalyzer()
+
+        val strictReport = analyzer.analyzeAudioOnly(
+            audio16k = audio,
+            estimatedMeasureCount = totalMeasures,
+            userBpmHint = 120.0,
+            config = AnalysisConfig.fromSensitivity(AnalysisSensitivity.STRICT)
+        )
+        val strictSpreads = strictReport.issues.filter { it.type == IssueType.RHYTHM_ENSEMBLE_SPREAD }
+        assertTrue(
+            "Expected STRICT sensitivity (spreadWarnMs=42ms) to detect RHYTHM_ENSEMBLE_SPREAD; issues=${strictReport.issues}",
+            strictSpreads.isNotEmpty()
+        )
+        val observedSpreadMs = strictSpreads.maxOf { it.deviationMs ?: 0.0 }
+
+        val rehearsalConfig = AnalysisConfig.fromSensitivity(AnalysisSensitivity.REHEARSAL)
+        val rehearsalReport = analyzer.analyzeAudioOnly(
+            audio16k = audio,
+            estimatedMeasureCount = totalMeasures,
+            userBpmHint = 120.0,
+            config = rehearsalConfig
+        )
+        val rehearsalSpreads = rehearsalReport.issues.filter { it.type == IssueType.RHYTHM_ENSEMBLE_SPREAD }
+
+        // Every emitted spread under REHEARSAL must strictly honor config.spreadWarnMs (75ms)
+        assertTrue(
+            "All REHEARSAL spread issues must have deviationMs >= ${rehearsalConfig.spreadWarnMs}, got $rehearsalSpreads",
+            rehearsalSpreads.all { (it.deviationMs ?: 0.0) >= rehearsalConfig.spreadWarnMs }
+        )
+        // And an explicit high spreadWarnMs above the measured spread must suppress it cleanly
+        val highSpreadConfig = AnalysisConfig(
+            spreadWarnMs = observedSpreadMs + 25.0,
+            spreadCritMs = observedSpreadMs + 50.0
+        )
+        val suppressedReport = analyzer.analyzeAudioOnly(
+            audio16k = audio,
+            estimatedMeasureCount = totalMeasures,
+            userBpmHint = 120.0,
+            config = highSpreadConfig
+        )
+        assertTrue(
+            "Expected audio-only attack spread to honor custom config.spreadWarnMs=${highSpreadConfig.spreadWarnMs}, " +
+                "but got ${suppressedReport.issues.filter { it.type == IssueType.RHYTHM_ENSEMBLE_SPREAD }}",
+            suppressedReport.issues.none { it.type == IssueType.RHYTHM_ENSEMBLE_SPREAD }
+        )
+        if (observedSpreadMs < rehearsalConfig.spreadWarnMs) {
+            assertTrue(
+                "Expected REHEARSAL preset (spreadWarnMs=75ms) to suppress ${observedSpreadMs}ms spread, got $rehearsalSpreads",
+                rehearsalSpreads.isEmpty()
+            )
+        }
     }
 }

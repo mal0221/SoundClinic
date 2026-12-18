@@ -217,6 +217,7 @@ private fun PriorityHotspotsCard(
                         ) {
                             Box(
                                 modifier = Modifier
+                                    .weight(1f, fill = false)
                                     .border(
                                         1.dp,
                                         if (isTopRank) SwissColors.SwissRed else SwissColors.Ink

@@ -361,6 +361,12 @@ fun PdfOverlayViewer(
                                 val w = size.width.toFloat()
                                 val h = size.height.toFloat()
                                 if (w <= 0f || h <= 0f) return@detectTransformGestures
+                                if (!zoomChange.isFinite() || zoomChange <= 0f ||
+                                    !pan.x.isFinite() || !pan.y.isFinite() ||
+                                    !centroid.x.isFinite() || !centroid.y.isFinite()
+                                ) {
+                                    return@detectTransformGestures
+                                }
 
                                 val old = viewportTransform
                                 val zoomChanged = abs(zoomChange - 1f) > 1e-4f
