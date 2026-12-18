@@ -526,4 +526,91 @@ class SessionHistoryRepositoryTest {
         assertEquals("-12件", ClinicFormatters.formatSignedDelta(-12, "件"))
         assertEquals("±0点", ClinicFormatters.formatSignedDelta(0, "点"))
     }
+
+    // -------------------------------------------------------------------------
+    // 6. Bounded JSON Read Caps & Atomic Save/Delete List Operations
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun oversizedReportAndIndexFiles_areRejectedSafelyWithoutOom() = runBlocking {
+        val dir = tempFolder.newFolder("sessions_bounded_cap")
+        val smallReportCap = 1024L
+        val smallIndexCap = 512L
+        val repo = SessionHistoryRepository(
+            sessionsDir = dir,
+            ioDispatcher = Dispatchers.Unconfined,
+            maxReportFileBytes = smallReportCap,
+            maxIndexFileBytes = smallIndexCap
+        )
+
+        // Write a valid small report under cap, plus an oversized report exceeding cap
+        val smallReport = buildRichReport(
+            id = "small_ok",
+            scoreTitle = "Short",
+            audioFileName = "a.wav",
+            issues = emptyList(),
+            measureDiagnostics = emptyList(),
+            alignmentCurve = emptyList(),
+            pageLayouts = emptyList(),
+            warnings = emptyList()
+        )
+        repo.saveSession(smallReport, healthScore = 92, savedAtEpochMs = 1_000L)
+        assertTrue(File(dir, "small_ok.json").length() <= smallReportCap)
+        assertEquals(smallReport, repo.loadReport("small_ok"))
+
+        // Oversized report file (> smallReportCap) must return null safely
+        val oversizedReportFile = File(dir, "giant_report.json")
+        oversizedReportFile.writeText(" ".repeat(smallReportCap.toInt() + 256), StandardCharsets.UTF_8)
+        assertNull(repo.loadReport("giant_report"))
+
+        // Oversized index.json (> smallIndexCap) must return emptyList() safely
+        val indexFile = File(dir, "index.json")
+        indexFile.writeText(" ".repeat(smallIndexCap.toInt() + 128), StandardCharsets.UTF_8)
+        assertTrue(repo.listSummaries().isEmpty())
+
+        // Saving a valid session recovers by atomically replacing the oversized index
+        val recoveredList = repo.saveSessionAndList(smallReport, healthScore = 95, savedAtEpochMs = 2_000L)
+        assertEquals(1, recoveredList.size)
+        assertEquals("small_ok", recoveredList.first().id)
+        assertEquals(95, recoveredList.first().healthScore)
+    }
+
+    @Test
+    fun atomicSaveSessionAndListAndDeleteSessionAndList_maintainConsistentState() = runBlocking {
+        val parentDir = tempFolder.newFolder("sessions_atomic_parent")
+        val dir = File(parentDir, "sessions").apply { mkdirs() }
+        val decoyOutside = File(parentDir, "decoy.json")
+        decoyOutside.writeText("{}", StandardCharsets.UTF_8)
+
+        val repo = SessionHistoryRepository(
+            sessionsDir = dir,
+            maxSessions = 3,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        val list1 = repo.saveSessionAndList(buildRichReport(id = "s1"), healthScore = 70, savedAtEpochMs = 100L)
+        assertEquals(listOf("s1"), list1.map { it.id })
+
+        val list2 = repo.saveSessionAndList(buildRichReport(id = "s2"), healthScore = 75, savedAtEpochMs = 200L)
+        assertEquals(listOf("s2", "s1"), list2.map { it.id })
+
+        val list3 = repo.saveSessionAndList(buildRichReport(id = "s3"), healthScore = 80, savedAtEpochMs = 300L)
+        assertEquals(listOf("s3", "s2", "s1"), list3.map { it.id })
+
+        // Saving a 4th session prunes s1 atomically and returns the pruned list
+        val list4 = repo.saveSessionAndList(buildRichReport(id = "s4"), healthScore = 85, savedAtEpochMs = 400L)
+        assertEquals(listOf("s4", "s3", "s2"), list4.map { it.id })
+        assertFalse(File(dir, "s1.json").exists())
+
+        // Invalid path traversal deleteSessionAndList must not touch filesystem and returns unchanged list
+        val afterInvalid = repo.deleteSessionAndList("../decoy")
+        assertEquals(listOf("s4", "s3", "s2"), afterInvalid.map { it.id })
+        assertTrue(decoyOutside.exists())
+
+        // Valid deleteSessionAndList removes s3 from both index and disk and returns remaining list
+        val afterDelete = repo.deleteSessionAndList("s3")
+        assertEquals(listOf("s4", "s2"), afterDelete.map { it.id })
+        assertFalse(File(dir, "s3.json").exists())
+        assertEquals(afterDelete, repo.listSummaries())
+    }
 }

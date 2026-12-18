@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Precision 3-line staff (subtle tintable opacity) -->
+    <path
+        android:fillAlpha="0.35"
+        android:fillColor="#000000"
+        android:pathData="M26,41.55 H82 V42.45 H26 Z M26,53.55 H82 V54.45 H26 Z M26,65.55 H82 V66.45 H26 Z" />
+
+    <!-- Acoustic bars + central pitch indicator bar -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M30.5,44 H35.5 V64 H30.5 Z M41,37 H46 V71 H41 Z M52.25,28 H55.75 V80 H52.25 Z M62,37 H67 V71 H62 Z M72.5,44 H77.5 V64 H72.5 Z" />
+</vector>

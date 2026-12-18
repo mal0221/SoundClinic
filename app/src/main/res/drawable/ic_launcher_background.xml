@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Pure Swiss White field -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M0,0 H108 V108 H0 Z" />
+
+    <!-- Subtle Swiss architectural calibration grid (#ECECF0) -->
+    <path
+        android:pathData="M27,0 V108 M54,0 V108 M81,0 V108 M0,27 H108 M0,54 H108 M0,81 H108"
+        android:strokeColor="#ECECF0"
+        android:strokeWidth="0.6" />
+
+    <!-- Fine geometric framing square aligned to adaptive safe zone -->
+    <path
+        android:pathData="M24,24 H84 V84 H24 Z"
+        android:strokeColor="#ECECF0"
+        android:strokeWidth="0.7" />
+</vector>
