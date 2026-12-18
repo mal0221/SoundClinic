@@ -27,8 +27,10 @@ import com.soundclinic.app.ui.state.FeedbackTab
 import com.soundclinic.app.ui.state.ImportedScoreSummary
 import com.soundclinic.app.ui.state.PitchPipeUiState
 import com.soundclinic.app.ui.state.PlaybackSourceUi
+import com.soundclinic.model.AnalysisConfig
 import com.soundclinic.model.AnalysisProgress
 import com.soundclinic.model.AnalysisReport
+import com.soundclinic.model.AnalysisSensitivity
 import com.soundclinic.model.AnalysisStage
 import com.soundclinic.model.AudioBuffer
 import com.soundclinic.model.ClinicIssue
@@ -120,6 +122,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     private var historyLoadJob: Job? = null
     private var sessionOpenJob: Job? = null
     private var exportJob: Job? = null
+    private var countInJob: Job? = null
 
     init {
         observeRecorderState()
@@ -149,6 +152,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         onStartRecording = ::startRecording,
         onStopRecording = ::stopRecording,
         onRequestRecordPermission = onRequestRecordPermission,
+        onToggleCountIn = ::setCountInEnabled,
+        onSelectSensitivity = ::setAnalysisSensitivity,
         onToggleJustIntonation = ::setJustIntonationTolerance,
         onStartAnalysis = ::startAnalysis,
         onCancelAnalysis = ::cancelAnalysis,
@@ -580,6 +585,10 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleRecording() {
+        if (countInJob?.isActive == true) {
+            cancelCountIn()
+            return
+        }
         if (_uiState.value.recorder.isRecording) {
             stopRecording()
         } else {
@@ -588,6 +597,54 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startRecording() {
+        if (isAnalysisRunning()) return
+        if (countInJob?.isActive == true) {
+            cancelCountIn()
+            return
+        }
+        if (_uiState.value.recorder.isRecording || isRecorderTransitioning.get()) return
+        if (!_uiState.value.recorder.hasPermission) {
+            showError("録音を開始するにはマイク権限が必要です。")
+            return
+        }
+        if (_uiState.value.countInEnabled) {
+            startCountInThenRecord()
+        } else {
+            beginRecordingImmediately()
+        }
+    }
+
+    private fun startCountInThenRecord() {
+        pitchPipe.stop()
+        stopAndResetPlayback()
+        _uiState.update { it.copy(errorMessageJa = null, countInBeat = 1) }
+        val targetBpm = _uiState.value.scoreDocument?.measures?.firstOrNull()?.tempoBpm
+            ?: PitchPipeEngine.DEFAULT_BPM
+        val job = viewModelScope.launch {
+            var completed = false
+            try {
+                completed = pitchPipe.playCountIn(
+                    bpm = targetBpm,
+                    beats = COUNT_IN_BEATS
+                ) { beat ->
+                    _uiState.update { it.copy(countInBeat = beat) }
+                }
+            } finally {
+                _uiState.update { it.copy(countInBeat = null) }
+            }
+            if (completed && isActive && !isAnalysisRunning()) {
+                beginRecordingImmediately()
+            }
+        }
+        countInJob = job
+        job.invokeOnCompletion {
+            if (countInJob === job) {
+                countInJob = null
+            }
+        }
+    }
+
+    private fun beginRecordingImmediately() {
         if (isAnalysisRunning()) return
         if (_uiState.value.recorder.isRecording || isRecorderTransitioning.get()) return
         if (!_uiState.value.recorder.hasPermission) {
@@ -611,7 +668,23 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun cancelCountIn() {
+        val job = countInJob
+        countInJob = null
+        if (job != null) {
+            job.cancel()
+            pitchPipe.stop()
+        }
+        if (_uiState.value.countInBeat != null) {
+            _uiState.update { it.copy(countInBeat = null) }
+        }
+    }
+
     fun stopRecording() {
+        if (countInJob?.isActive == true) {
+            cancelCountIn()
+            return
+        }
         if (!recorder.state.value.isRecording && !_uiState.value.recorder.isRecording) return
         viewModelScope.launch {
             recorderMutex.withLock {
@@ -814,6 +887,22 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     // Settings & Analysis Execution
     // -------------------------------------------------------------------------
 
+    fun setAnalysisSensitivity(sensitivity: AnalysisSensitivity) {
+        _uiState.update { current ->
+            current.copy(
+                analysisSensitivity = sensitivity,
+                analysisConfig = AnalysisConfig.fromSensitivity(
+                    sensitivity = sensitivity,
+                    justIntonationTolerance = current.analysisConfig.justIntonationTolerance
+                )
+            )
+        }
+    }
+
+    fun setCountInEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(countInEnabled = enabled) }
+    }
+
     fun setJustIntonationTolerance(enabled: Boolean) {
         _uiState.update { current ->
             current.copy(
@@ -833,6 +922,11 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             audioImportJob?.isActive == true ||
             (!fromSampleLoader && sampleLoadJob?.isActive == true)
         ) {
+            return
+        }
+        if (countInJob?.isActive == true) {
+            cancelCountIn()
+            showError("カウントイン中は解析を開始できません。カウントインをキャンセルしました。")
             return
         }
         if (_uiState.value.recorder.isRecording ||
@@ -991,6 +1085,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun navigateHome() {
+        cancelCountIn()
         sessionOpenJob?.cancel()
         sessionOpenJob = null
         exportJob?.cancel()
@@ -1012,11 +1107,13 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
 
     fun playPitchPipeNote(midiPitch: Int) {
         if (midiPitch !in 0..127) return
+        if (countInJob?.isActive == true) return
         stopAndResetPlayback()
         pitchPipe.playNote(midiPitch)
     }
 
     fun playOpeningChord() {
+        if (countInJob?.isActive == true) return
         val scoreDoc = _uiState.value.scoreDocument
         if (scoreDoc == null) {
             showError("曲頭和音を鳴らすには楽譜を読み込んでください。")
@@ -1348,6 +1445,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         historyLoadJob?.cancel()
         sessionOpenJob?.cancel()
         exportJob?.cancel()
+        countInJob?.cancel()
+        countInJob = null
         recorder.release()
         player.release()
         pitchPipe.release()
@@ -1386,7 +1485,10 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                             isRecording = effectiveRecording,
                             elapsedMs = recState.elapsedMs,
                             currentDb = recState.currentDb,
-                            waveformPeaks = recState.waveformPeaks
+                            waveformPeaks = recState.waveformPeaks,
+                            detectedMidiPitch = if (effectiveRecording) recState.detectedMidiPitch else null,
+                            detectedCentsOffset = if (effectiveRecording) recState.detectedCentsOffset else null,
+                            detectedFreqHz = if (effectiveRecording) recState.detectedFreqHz else null
                         ),
                         errorMessageJa = recState.errorMessage ?: current.errorMessageJa
                     )
@@ -1747,5 +1849,6 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         private const val SAMPLES_DIR_NAME: String = "samples"
         private const val SHARED_DOWNLOAD_SAMPLES_NAME: String = "SoundClinicSamples"
         private const val E2E_LOG_TAG: String = "SoundClinicE2E"
+        private const val COUNT_IN_BEATS: Int = 4
     }
 }

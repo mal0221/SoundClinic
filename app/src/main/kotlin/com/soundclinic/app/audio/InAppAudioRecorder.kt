@@ -37,7 +37,10 @@ data class RecorderState(
     val currentDb: Float = MIN_DB,
     val waveformPeaks: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
     val outputFile: File? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val detectedMidiPitch: Int? = null,
+    val detectedCentsOffset: Double? = null,
+    val detectedFreqHz: Double? = null
 ) {
     companion object {
         const val WAVEFORM_BAR_COUNT: Int = 64
@@ -169,7 +172,14 @@ class InAppAudioRecorder(
                 recordingJob.compareAndSet(job, null)
                 job.cancel()
                 activeOutputFile = null
-                _state.update { it.copy(isRecording = false) }
+                _state.update {
+            it.copy(
+                isRecording = false,
+                detectedMidiPitch = null,
+                detectedCentsOffset = null,
+                detectedFreqHz = null
+            )
+        }
                 return
             }
             job.start()
@@ -205,7 +215,10 @@ class InAppAudioRecorder(
         _state.update {
             it.copy(
                 isRecording = false,
-                outputFile = completed
+                outputFile = completed,
+                detectedMidiPitch = null,
+                detectedCentsOffset = null,
+                detectedFreqHz = null
             )
         }
         completed
@@ -244,7 +257,14 @@ class InAppAudioRecorder(
         if (ownsScope) {
             scope.cancel()
         }
-        _state.update { it.copy(isRecording = false) }
+        _state.update {
+            it.copy(
+                isRecording = false,
+                detectedMidiPitch = null,
+                detectedCentsOffset = null,
+                detectedFreqHz = null
+            )
+        }
     }
 
     private fun recordLoop(
@@ -266,6 +286,15 @@ class InAppAudioRecorder(
         var windowSumSquares = 0.0
         var windowPeak = 0f
         var windowSampleCount = 0
+
+        val pitchDetector = LivePitchDetector(LivePitchDetector.WINDOW_SIZE)
+        val pitchRingBuffer = ShortArray(LivePitchDetector.WINDOW_SIZE)
+        var pitchRingWritePos = 0
+        var pitchRingFilled = 0
+        var waveformTicksSincePitch = 0
+        var lastDetectedMidi: Int? = null
+        var lastDetectedCents: Double? = null
+        var lastDetectedFreq: Double? = null
 
         try {
             raf = RandomAccessFile(outputFile, "rw")
@@ -297,6 +326,11 @@ class InAppAudioRecorder(
                         windowSumSquares += norm * norm
                         val absNorm = abs(norm).toFloat()
                         if (absNorm > windowPeak) windowPeak = absNorm
+
+                        pitchRingBuffer[pitchRingWritePos] = shortBuffer[i]
+                        pitchRingWritePos++
+                        if (pitchRingWritePos == pitchRingBuffer.size) pitchRingWritePos = 0
+                        if (pitchRingFilled < pitchRingBuffer.size) pitchRingFilled++
                     }
                     val bytesWritten = readCount.toLong() * 2L
                     raf.write(byteBuffer, 0, readCount * 2)
@@ -318,6 +352,27 @@ class InAppAudioRecorder(
                         }
                         rollingPeaks.addLast(windowPeak.coerceIn(0f, 1f))
 
+                        waveformTicksSincePitch++
+                        if (rms < LivePitchDetector.SILENCE_RMS_THRESHOLD) {
+                            lastDetectedMidi = null
+                            lastDetectedCents = null
+                            lastDetectedFreq = null
+                            waveformTicksSincePitch = 0
+                        } else if (
+                            waveformTicksSincePitch >= PITCH_UPDATE_TICK_STRIDE &&
+                            pitchRingFilled >= pitchRingBuffer.size
+                        ) {
+                            val reading = pitchDetector.detectRingBuffer(
+                                ringBuffer = pitchRingBuffer,
+                                writeIndex = pitchRingWritePos,
+                                sampleRate = sampleRate
+                            )
+                            lastDetectedMidi = reading?.nearestMidi
+                            lastDetectedCents = reading?.centsOffset
+                            lastDetectedFreq = reading?.freqHz
+                            waveformTicksSincePitch = 0
+                        }
+
                         val elapsedMs = (totalSamples * 1000L) / sampleRate.toLong()
                         _state.value = RecorderState(
                             isRecording = true,
@@ -325,7 +380,10 @@ class InAppAudioRecorder(
                             currentDb = db,
                             waveformPeaks = ArrayList(rollingPeaks),
                             outputFile = null,
-                            errorMessage = null
+                            errorMessage = null,
+                            detectedMidiPitch = lastDetectedMidi,
+                            detectedCentsOffset = lastDetectedCents,
+                            detectedFreqHz = lastDetectedFreq
                         )
 
                         samplesSinceEmit = 0L
@@ -358,7 +416,10 @@ class InAppAudioRecorder(
                 _state.update {
                     it.copy(
                         isRecording = false,
-                        errorMessage = e.message ?: "Recording failed (${e.javaClass.simpleName})"
+                        errorMessage = e.message ?: "Recording failed (${e.javaClass.simpleName})",
+                        detectedMidiPitch = null,
+                        detectedCentsOffset = null,
+                        detectedFreqHz = null
                     )
                 }
             }
@@ -444,5 +505,6 @@ class InAppAudioRecorder(
         const val PREFERRED_SAMPLE_RATE: Int = 48_000
         const val FALLBACK_SAMPLE_RATE: Int = 44_100
         private const val METER_UPDATES_PER_SEC: Int = 25 // ~40 ms per waveform bar update
+        private const val PITCH_UPDATE_TICK_STRIDE: Int = 3 // ~120 ms per live tuner refresh
     }
 }

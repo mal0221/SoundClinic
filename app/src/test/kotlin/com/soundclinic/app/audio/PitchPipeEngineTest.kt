@@ -10,6 +10,7 @@ import com.soundclinic.model.TimeSignature
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import org.junit.Assert.assertArrayEquals
@@ -145,6 +146,89 @@ class PitchPipeEngineTest {
             totalDurationSec = 2.0
         )
         assertArrayEquals(intArrayOf(), PitchPipeEngine.extractOpeningChordPitches(score))
+    }
+
+    @Test
+    fun synthesizeClick_accentedAndUnaccented_areFiniteDcFreeBoundedAndDecayCleanly() {
+        val sampleRate = 22_050
+        val accented = PitchPipeEngine.synthesizeClick(accented = true, sampleRate = sampleRate)
+        val normal = PitchPipeEngine.synthesizeClick(accented = false, sampleRate = sampleRate)
+
+        val expectedSamples = (0.035 * sampleRate).roundToInt()
+        assertEquals(expectedSamples, accented.size)
+        assertEquals(expectedSamples, normal.size)
+
+        assertClickHealth(accented, expectedMinPeak = 0.75f)
+        assertClickHealth(normal, expectedMinPeak = 0.55f)
+
+        // Accented beat 1 should carry higher peak amplitude than beats 2..4.
+        val accentedPeak = accented.maxOf { abs(it) }
+        val normalPeak = normal.maxOf { abs(it) }
+        assertTrue("Accented click peak ($accentedPeak) should exceed unaccented ($normalPeak)", accentedPeak > normalPeak)
+
+        // Exponential decay: early half energy must significantly exceed late half energy.
+        assertTrue("Accented click must decay strongly", rms(accented, 0, accented.size / 2) > rms(accented, accented.size / 2, accented.size) * 2.5)
+        assertTrue("Unaccented click must decay strongly", rms(normal, 0, normal.size / 2) > rms(normal, normal.size / 2, normal.size) * 2.5)
+
+        // Dominant frequency check: 1200 Hz accented vs 880 Hz unaccented.
+        val accentHz = estimateClickFreqHz(accented, sampleRate, 700.0, 1400.0, 10.0)
+        val normalHz = estimateClickFreqHz(normal, sampleRate, 700.0, 1400.0, 10.0)
+        assertEquals(1200.0, accentHz, 60.0)
+        assertEquals(880.0, normalHz, 60.0)
+    }
+
+    private fun assertClickHealth(samples: FloatArray, expectedMinPeak: Float) {
+        var maxAbs = 0f
+        var sum = 0.0
+        for (s in samples) {
+            assertTrue("Click sample must be finite, was $s", s.isFinite())
+            val a = abs(s)
+            if (a > maxAbs) maxAbs = a
+            sum += s
+        }
+        val mean = sum / samples.size.toDouble()
+        assertTrue("Click peak must be <= 0.80f, was $maxAbs", maxAbs <= 0.8001f)
+        assertTrue("Click peak must be >= $expectedMinPeak, was $maxAbs", maxAbs >= expectedMinPeak)
+        assertTrue("Click must be DC-free, mean was $mean", abs(mean) < 1e-4)
+    }
+
+    private fun rms(samples: FloatArray, start: Int, end: Int): Double {
+        var sumSq = 0.0
+        for (i in start until end) {
+            val v = samples[i].toDouble()
+            sumSq += v * v
+        }
+        return sqrt(sumSq / (end - start).coerceAtLeast(1).toDouble())
+    }
+
+    private fun estimateClickFreqHz(
+        samples: FloatArray,
+        sampleRate: Int,
+        minHz: Double,
+        maxHz: Double,
+        stepHz: Double
+    ): Double {
+        var bestFreq = minHz
+        var bestMag = -1.0
+        var f = minHz
+        while (f <= maxHz) {
+            val omega = 2.0 * PI * f / sampleRate.toDouble()
+            var re = 0.0
+            var im = 0.0
+            for (i in samples.indices) {
+                val v = samples[i].toDouble()
+                val angle = omega * i
+                re += v * cos(angle)
+                im -= v * sin(angle)
+            }
+            val mag = sqrt(re * re + im * im)
+            if (mag > bestMag) {
+                bestMag = mag
+                bestFreq = f
+            }
+            f += stepHz
+        }
+        return bestFreq
     }
 
     private fun assertSignalHealth(samples: FloatArray) {
