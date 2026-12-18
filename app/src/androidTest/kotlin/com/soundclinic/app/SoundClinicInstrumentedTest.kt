@@ -6,6 +6,9 @@ import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -15,6 +18,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -147,12 +152,15 @@ class SoundClinicInstrumentedTest {
         waitForText("平均 / 基準BPM", timeoutMillis = 45_000L)
         composeRule.onNodeWithText("平均 / 基準BPM").assertIsDisplayed()
 
-        // 1. Score Canvas tab
+        // 1. Score Canvas tab + Global Minimap Scrubber + A–B Measure Range Loop Bar
         composeRule.onNodeWithText("楽譜").assertIsDisplayed()
+        composeRule.onNode(hasContentDescription("全体ミニマップ（全8小節）")).assertIsDisplayed()
+        composeRule.onNode(hasText("区間ループ", substring = true)).assertIsDisplayed()
 
-        // 2. PDF Overlay tab + zoom "+" button -> 150%
+        // 2. PDF Overlay tab + zoom "+" button -> 150% + Global Minimap
         composeRule.onNodeWithText("PDF原譜").performClick()
         waitForText("+", timeoutMillis = 10_000L)
+        composeRule.onNode(hasContentDescription("全体ミニマップ（全8小節）")).assertIsDisplayed()
         composeRule.onNodeWithText("+").assertIsDisplayed().performClick()
         waitForText("150%", timeoutMillis = 5_000L)
         composeRule.onNodeWithText("150%").assertIsDisplayed()
@@ -163,7 +171,7 @@ class SoundClinicInstrumentedTest {
         composeRule.onNodeWithText("優先練習箇所 Top 5").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("総合スコア").performScrollTo().assertIsDisplayed()
 
-        // 4. Issue List tab ("一覧") -> open MeasureDetailSheet -> check-off & playback controls
+        // 4. Issue List tab ("一覧") -> open MeasureDetailSheet -> check-off, 3-way playback, & Just Intonation guide
         composeRule.onNodeWithText("一覧").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodes(hasText("拍目", substring = true))
@@ -177,12 +185,36 @@ class SoundClinicInstrumentedTest {
         waitForText("確認済", timeoutMillis = 5_000L)
         composeRule.onNodeWithText("確認済").assertIsDisplayed()
 
+        // Scroll MeasureDetailSheet's vertical container to reveal the bottom playback & speed bar
+        composeRule.onNode(hasScrollAction() and hasAnyDescendant(hasText("重ね聴き")))
+            .performTouchInput { swipeUp() }
+
+        // Verify 3-way playback segments (MIX "重ね聴き", REFERENCE "お手本") & slowdown trainer ("0.75x")
+        composeRule.onNodeWithText("重ね聴き").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("お手本").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("0.75x").assertIsDisplayed().performClick()
 
+        // Expand Just Intonation Voicing Guide ("純正律ガイド") and verify real chord voicing rows (Lead, Bass)
+        composeRule.onNode(hasText("純正律ガイド", substring = true))
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        waitForText("純正律ボイシングガイド", timeoutMillis = 5_000L)
+        composeRule.onNodeWithText("純正律ボイシングガイド").performScrollTo().assertIsDisplayed()
+        composeRule.onNode(
+            hasContentDescription("Lead", substring = true) and
+                hasContentDescription("純正律目標", substring = true)
+        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNode(
+            hasContentDescription("Bass", substring = true) and
+                hasContentDescription("純正律目標", substring = true)
+        ).performScrollTo().assertIsDisplayed()
+
         composeRule.onNodeWithContentDescription("詳細を閉じる").assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodes(hasText("お手本")).fetchSemanticsNodes().isEmpty()
+            composeRule.onAllNodes(hasContentDescription("詳細を閉じる"))
+                .fetchSemanticsNodes()
+                .isEmpty()
         }
 
         // Navigate back Home and verify session history persists "SoundClinic Fixture"
