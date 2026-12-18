@@ -1,5 +1,6 @@
 package com.soundclinic.app.ui.components
 
+import com.soundclinic.app.ui.state.ClinicFormatters
 import com.soundclinic.app.ui.state.extractOrderedPartFilterNames
 import com.soundclinic.model.AnalysisReport
 import com.soundclinic.model.AttributionConfidence
@@ -7,12 +8,14 @@ import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueCategory
 import com.soundclinic.model.IssueSeverity
 import com.soundclinic.model.IssueType
+import com.soundclinic.model.ScoreDocument
 import com.soundclinic.model.ScorePart
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Deterministic rehearsal health scorecard (0–100) derived from an [AnalysisReport].
@@ -427,5 +430,321 @@ object PartHealthAggregator {
         )
 
         return rows
+    }
+}
+
+/**
+ * Ranked priority rehearsal hotspot representing a score rehearsal section (or 8-measure chunk)
+ * that requires immediate practice attention.
+ */
+data class SectionHotspot(
+    val rank: Int,
+    val sectionLabel: String,
+    val startMeasure: Int,
+    val endMeasure: Int,
+    val totalIssues: Int,
+    val criticalCount: Int,
+    val harmonyCount: Int,
+    val rhythmCount: Int,
+    val primaryCauseJa: String,
+    val priorityScore: Double
+)
+
+/**
+ * Segments an [AnalysisReport] by rehearsal marks (when present in [ScoreDocument.measures])
+ * or deterministic 8-measure chunks (`m.001–m.008`, `m.009–m.016`, ...), scores trouble density,
+ * and returns the top priority practice hotspots (`1..maxCount`).
+ */
+object SectionHotspotRanker {
+
+    private const val CRITICAL_WEIGHT = 3.0
+    private const val WARNING_WEIGHT = 1.2
+    private const val DEFAULT_CHUNK_MEASURES = 8
+    private const val DEFAULT_PRE_MARK_LABEL = "Intro"
+
+    fun rankTopHotspots(
+        report: AnalysisReport,
+        score: ScoreDocument?,
+        maxCount: Int = 5
+    ): List<SectionHotspot> {
+        if (maxCount <= 0 || report.issues.isEmpty()) return emptyList()
+
+        val scorePartOrder = score?.parts.orEmpty()
+            .mapIndexed { idx, part -> part.name.trim().lowercase() to idx }
+            .toMap()
+
+        val segments = buildSegments(report, score)
+        if (segments.isEmpty()) return emptyList()
+
+        val candidates = ArrayList<HotspotCandidate>(segments.size)
+        for (segment in segments) {
+            if (segment.issues.isEmpty()) continue
+            var criticalCount = 0
+            var warningCount = 0
+            var harmonyCount = 0
+            var rhythmCount = 0
+            for (issue in segment.issues) {
+                if (issue.severity == IssueSeverity.CRITICAL) {
+                    criticalCount++
+                } else {
+                    warningCount++
+                }
+                when (issue.category) {
+                    IssueCategory.HARMONY -> harmonyCount++
+                    IssueCategory.RHYTHM -> rhythmCount++
+                }
+            }
+            val rawScore = criticalCount * CRITICAL_WEIGHT + warningCount * WARNING_WEIGHT
+            val measureSpan = (segment.endMeasure - segment.startMeasure + 1).coerceAtLeast(1)
+            // Gentle sublinear normalization anchored at 8 measures so short dense trouble spots surface cleanly
+            val normDivisor = sqrt(measureSpan.toDouble() / DEFAULT_CHUNK_MEASURES.toDouble())
+                .coerceIn(0.75, 1.35)
+            val priorityScore = rawScore / normDivisor
+            val primaryCauseJa = summarizePrimaryCauseJa(
+                issues = segment.issues,
+                harmonyCount = harmonyCount,
+                rhythmCount = rhythmCount,
+                scorePartOrder = scorePartOrder
+            )
+
+            candidates.add(
+                HotspotCandidate(
+                    sectionLabel = segment.label,
+                    startMeasure = segment.startMeasure,
+                    endMeasure = segment.endMeasure,
+                    totalIssues = segment.issues.size,
+                    criticalCount = criticalCount,
+                    harmonyCount = harmonyCount,
+                    rhythmCount = rhythmCount,
+                    primaryCauseJa = primaryCauseJa,
+                    priorityScore = priorityScore
+                )
+            )
+        }
+
+        return candidates
+            .sortedWith(
+                compareByDescending<HotspotCandidate> { it.priorityScore }
+                    .thenByDescending { it.criticalCount }
+                    .thenByDescending { it.totalIssues }
+                    .thenBy { it.startMeasure }
+            )
+            .take(maxCount)
+            .mapIndexed { index, c ->
+                SectionHotspot(
+                    rank = index + 1,
+                    sectionLabel = c.sectionLabel,
+                    startMeasure = c.startMeasure,
+                    endMeasure = c.endMeasure,
+                    totalIssues = c.totalIssues,
+                    criticalCount = c.criticalCount,
+                    harmonyCount = c.harmonyCount,
+                    rhythmCount = c.rhythmCount,
+                    primaryCauseJa = c.primaryCauseJa,
+                    priorityScore = c.priorityScore
+                )
+            }
+    }
+
+    private data class MutableSegment(
+        val label: String,
+        val startMeasure: Int,
+        var endMeasure: Int,
+        val issues: MutableList<ClinicIssue> = ArrayList()
+    )
+
+    private data class HotspotCandidate(
+        val sectionLabel: String,
+        val startMeasure: Int,
+        val endMeasure: Int,
+        val totalIssues: Int,
+        val criticalCount: Int,
+        val harmonyCount: Int,
+        val rhythmCount: Int,
+        val primaryCauseJa: String,
+        val priorityScore: Double
+    )
+
+    private fun buildSegments(
+        report: AnalysisReport,
+        score: ScoreDocument?
+    ): List<MutableSegment> {
+        val sortedMeasures = score?.measures?.sortedBy { it.number }.orEmpty()
+        val hasRehearsalMarks = sortedMeasures.any { !it.rehearsalMark.isNullOrBlank() }
+
+        if (hasRehearsalMarks) {
+            val segments = ArrayList<MutableSegment>()
+            var active: MutableSegment? = null
+            for (measure in sortedMeasures) {
+                val mark = measure.rehearsalMark?.trim()?.takeIf { it.isNotEmpty() }
+                if (mark != null) {
+                    active = MutableSegment(
+                        label = mark,
+                        startMeasure = measure.number,
+                        endMeasure = measure.number
+                    )
+                    segments.add(active)
+                } else if (active == null) {
+                    active = MutableSegment(
+                        label = DEFAULT_PRE_MARK_LABEL,
+                        startMeasure = measure.number,
+                        endMeasure = measure.number
+                    )
+                    segments.add(active)
+                } else {
+                    if (measure.number > active.endMeasure) {
+                        active.endMeasure = measure.number
+                    }
+                }
+            }
+
+            if (segments.isNotEmpty()) {
+                for (issue in report.issues) {
+                    val m = issue.measureNumber
+                    val target = segments.firstOrNull { m in it.startMeasure..it.endMeasure }
+                        ?: segments.lastOrNull { it.startMeasure <= m }
+                        ?: segments.first()
+                    target.issues.add(issue)
+                }
+                return segments
+            }
+        }
+
+        // Fallback: deterministic 8-measure chunks (m.001–m.008, m.009–m.016, ...)
+        val maxMeasure = maxOf(
+            report.totalMeasures,
+            report.issues.maxOfOrNull { it.measureNumber } ?: 1,
+            sortedMeasures.lastOrNull()?.number ?: 1
+        ).coerceAtLeast(1)
+
+        val chunkMap = LinkedHashMap<Int, MutableSegment>()
+        for (issue in report.issues) {
+            val m = issue.measureNumber.coerceAtLeast(1)
+            val chunkIndex = (m - 1) / DEFAULT_CHUNK_MEASURES
+            val chunkStart = chunkIndex * DEFAULT_CHUNK_MEASURES + 1
+            val chunkEnd = minOf(chunkStart + DEFAULT_CHUNK_MEASURES - 1, maxOf(maxMeasure, m))
+            val segment = chunkMap.getOrPut(chunkIndex) {
+                val label = if (chunkStart == chunkEnd) {
+                    ClinicFormatters.formatMeasureIndex(chunkStart)
+                } else {
+                    "${ClinicFormatters.formatMeasureIndex(chunkStart)}–${ClinicFormatters.formatMeasureIndex(chunkEnd)}"
+                }
+                MutableSegment(
+                    label = label,
+                    startMeasure = chunkStart,
+                    endMeasure = chunkEnd
+                )
+            }
+            segment.issues.add(issue)
+        }
+        return chunkMap.entries.sortedBy { it.key }.map { it.value }
+    }
+
+    private fun summarizePrimaryCauseJa(
+        issues: List<ClinicIssue>,
+        harmonyCount: Int,
+        rhythmCount: Int,
+        scorePartOrder: Map<String, Int>
+    ): String {
+        val partWeights = LinkedHashMap<String, Int>()
+        val partDisplay = HashMap<String, String>()
+        var wrongOrMissingCount = 0
+        var flatCount = 0
+        var sharpCount = 0
+        var chordDriftCount = 0
+        var unisonSpreadCount = 0
+        var rushingCount = 0
+        var draggingCount = 0
+        var onsetCount = 0
+        var ensembleSpreadCount = 0
+        var harmonyCrit = 0
+        var rhythmCrit = 0
+
+        for (issue in issues) {
+            val w = if (issue.severity == IssueSeverity.CRITICAL) 2 else 1
+            if (issue.severity == IssueSeverity.CRITICAL) {
+                if (issue.category == IssueCategory.HARMONY) harmonyCrit++ else rhythmCrit++
+            }
+            for (rawPart in issue.attributedParts) {
+                val trimmed = rawPart.trim()
+                if (trimmed.isNotEmpty()) {
+                    val key = trimmed.lowercase()
+                    partDisplay.putIfAbsent(key, trimmed)
+                    partWeights[key] = (partWeights[key] ?: 0) + w
+                }
+            }
+            when (issue.type) {
+                IssueType.HARMONY_WRONG_TONE, IssueType.HARMONY_MISSING_TONE -> wrongOrMissingCount += w
+                IssueType.HARMONY_FLAT -> flatCount += w
+                IssueType.HARMONY_SHARP -> sharpCount += w
+                IssueType.HARMONY_CHORD_DRIFT -> chordDriftCount += w
+                IssueType.HARMONY_UNISON_SPREAD -> unisonSpreadCount += w
+                IssueType.RHYTHM_RUSHING -> rushingCount += w
+                IssueType.RHYTHM_DRAGGING -> draggingCount += w
+                IssueType.RHYTHM_EARLY_ONSET, IssueType.RHYTHM_LATE_ONSET -> onsetCount += w
+                IssueType.RHYTHM_ENSEMBLE_SPREAD -> ensembleSpreadCount += w
+            }
+        }
+
+        val topParts = partWeights.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Int>> { it.value }
+                    .thenBy { scorePartOrder[it.key] ?: Int.MAX_VALUE }
+                    .thenBy { it.key }
+            )
+            .take(2)
+            .mapNotNull { partDisplay[it.key] }
+        val partPrefix = if (topParts.isNotEmpty()) "${topParts.joinToString("・")} " else ""
+
+        val harmonyDominant = harmonyCount > rhythmCount ||
+            (harmonyCount == rhythmCount && harmonyCrit > rhythmCrit)
+        val rhythmDominant = rhythmCount > harmonyCount ||
+            (harmonyCount == rhythmCount && rhythmCrit > harmonyCrit)
+
+        return when {
+            harmonyDominant -> {
+                val pitchCount = flatCount + sharpCount
+                val cause = when {
+                    wrongOrMissingCount > 0 && pitchCount > 0 -> "音程/誤音中心"
+                    wrongOrMissingCount >= maxOf(pitchCount, chordDriftCount, unisonSpreadCount) && wrongOrMissingCount > 0 ->
+                        "誤音・欠音中心"
+                    chordDriftCount > maxOf(pitchCount, wrongOrMissingCount, unisonSpreadCount) ->
+                        "和音ドリフト中心"
+                    unisonSpreadCount > maxOf(pitchCount, wrongOrMissingCount, chordDriftCount) ->
+                        "ユニゾン音程の濁り"
+                    flatCount > 0 && sharpCount > 0 -> "音程ズレ中心"
+                    flatCount > 0 -> "音程のぶら下がり中心"
+                    sharpCount > 0 -> "音程の上ずり中心"
+                    else -> "和声・音程の調整が必要"
+                }
+                if (chordDriftCount > maxOf(pitchCount, wrongOrMissingCount, unisonSpreadCount) && topParts.isEmpty()) {
+                    "和音全体の音程ドリフト"
+                } else {
+                    "$partPrefix$cause"
+                }
+            }
+            rhythmDominant -> {
+                val tempoCount = rushingCount + draggingCount
+                val attackCount = onsetCount + ensembleSpreadCount
+                val cause = when {
+                    tempoCount > 0 && attackCount > 0 -> "アタック縦ずれ・テンポ変動"
+                    ensembleSpreadCount >= maxOf(tempoCount, onsetCount) && ensembleSpreadCount > 0 ->
+                        "アタック縦ずれ中心"
+                    rushingCount > 0 && draggingCount > 0 -> "テンポ変動中心"
+                    rushingCount > 0 -> "テンポ走り傾向"
+                    draggingCount > 0 -> "テンポモタり傾向"
+                    onsetCount > 0 -> "入りタイミングのズレ"
+                    else -> "リズム・縦の揃い中心"
+                }
+                if (onsetCount > 0 && tempoCount == 0 && ensembleSpreadCount == 0) {
+                    "$partPrefix$cause"
+                } else {
+                    cause
+                }
+            }
+            else -> {
+                if (partPrefix.isNotEmpty()) "${partPrefix}音程・リズム複合" else "音程・リズム複合課題"
+            }
+        }
     }
 }

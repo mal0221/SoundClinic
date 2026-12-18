@@ -5,6 +5,7 @@ import com.soundclinic.app.ui.components.ChartPlotBounds
 import com.soundclinic.app.ui.components.PartHealthAggregator
 import com.soundclinic.app.ui.components.RehearsalScoreCalculator
 import com.soundclinic.app.ui.components.ScoreCanvasGeometry
+import com.soundclinic.app.ui.components.SectionHotspotRanker
 import com.soundclinic.app.ui.state.extractOrderedPartFilterNames
 import com.soundclinic.model.AnalysisMode
 import com.soundclinic.model.AnalysisReport
@@ -524,5 +525,143 @@ class AnalyticsChartsAndScoreTest {
         assertNull(ensRow.partName)
         assertEquals(1, ensRow.rhythmCount)
         assertEquals(1, ensRow.criticalCount)
+    }
+
+    // --- 5. SectionHotspotRanker (優先練習箇所 Top 5) tests ---
+
+    @Test
+    fun sectionHotspotRanker_ranksRehearsalSectionsByPriorityAndCapsAtMaxCount() {
+        val parts = listOf(
+            ScorePart(id = "P1", name = "Lead", shortName = "Lead", clef = "G"),
+            ScorePart(id = "P2", name = "3rd-1", shortName = "3rd-1", clef = "G8vb", octaveShift = -1),
+            ScorePart(id = "P3", name = "3rd-2", shortName = "3rd-2", clef = "G8vb", octaveShift = -1),
+            ScorePart(id = "P4", name = "Bass", shortName = "Bass", clef = "F")
+        )
+        // 7 sections: Intro (1..8), 1A (9..16), 1B (17..24), 1C (25..28 short dense),
+        // 1D (29..36 zero issues), 2A (37..44), 2B (45..52), Outro (53..60)
+        val marks = mapOf(
+            9 to "1A",
+            17 to "1B",
+            25 to "1C",
+            29 to "1D",
+            37 to "2A",
+            45 to "2B",
+            53 to "Outro"
+        )
+        val measures = (1..60).map { num ->
+            MeasureInfo(
+                number = num,
+                startSec = (num - 1) * 1.5,
+                durationSec = 1.5,
+                timeSignature = TimeSignature(4, 4),
+                tempoBpm = 140.0,
+                rehearsalMark = marks[num]
+            )
+        }
+        val score = ScoreDocument(
+            title = "Multi-Section Choral Piece",
+            format = ScoreFormat.MUSIC_XML,
+            parts = parts,
+            measures = measures,
+            notes = emptyList(),
+            totalDurationSec = 90.0
+        )
+
+        val issues = listOf(
+            // 1C (4 measures, dense): 3 CRITICAL + 1 WARNING harmony on 3rd-1 / 3rd-2 -> top rank!
+            issue("c1", IssueCategory.HARMONY, IssueType.HARMONY_WRONG_TONE, IssueSeverity.CRITICAL, 25, attributedParts = listOf("3rd-1")),
+            issue("c2", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.CRITICAL, 26, attributedParts = listOf("3rd-2")),
+            issue("c3", IssueCategory.HARMONY, IssueType.HARMONY_WRONG_TONE, IssueSeverity.CRITICAL, 27, attributedParts = listOf("3rd-1", "3rd-2")),
+            issue("c4", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.WARNING, 28, attributedParts = listOf("3rd-1")),
+            // 1B (8 measures): 2 CRITICAL + 1 WARNING rhythm (spread + rushing)
+            issue("b1", IssueCategory.RHYTHM, IssueType.RHYTHM_ENSEMBLE_SPREAD, IssueSeverity.CRITICAL, 18),
+            issue("b2", IssueCategory.RHYTHM, IssueType.RHYTHM_RUSHING, IssueSeverity.CRITICAL, 20),
+            issue("b3", IssueCategory.RHYTHM, IssueType.RHYTHM_ENSEMBLE_SPREAD, IssueSeverity.WARNING, 22),
+            // 2A (8 measures): 2 CRITICAL harmony
+            issue("a2-1", IssueCategory.HARMONY, IssueType.HARMONY_CHORD_DRIFT, IssueSeverity.CRITICAL, 38),
+            issue("a2-2", IssueCategory.HARMONY, IssueType.HARMONY_CHORD_DRIFT, IssueSeverity.CRITICAL, 40),
+            // 1A (8 measures): 1 CRITICAL + 1 WARNING
+            issue("a1-1", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.CRITICAL, 10, attributedParts = listOf("Lead")),
+            issue("a1-2", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.WARNING, 12, attributedParts = listOf("Lead")),
+            // 2B (8 measures): 2 WARNING
+            issue("b2-1", IssueCategory.RHYTHM, IssueType.RHYTHM_DRAGGING, IssueSeverity.WARNING, 46),
+            issue("b2-2", IssueCategory.RHYTHM, IssueType.RHYTHM_DRAGGING, IssueSeverity.WARNING, 48),
+            // Intro (8 measures): 1 WARNING
+            issue("in-1", IssueCategory.HARMONY, IssueType.HARMONY_SHARP, IssueSeverity.WARNING, 3, attributedParts = listOf("Bass")),
+            // Outro (8 measures): 1 WARNING
+            issue("out-1", IssueCategory.RHYTHM, IssueType.RHYTHM_LATE_ONSET, IssueSeverity.WARNING, 55, attributedParts = listOf("Bass"))
+        )
+
+        val rep = report(totalMeasures = 60, issues = issues, diagnostics = emptyList())
+        val hotspots = SectionHotspotRanker.rankTopHotspots(rep, score, maxCount = 5)
+
+        // Capped at maxCount = 5 and excludes zero-issue section 1D
+        assertEquals(5, hotspots.size)
+        assertEquals(listOf(1, 2, 3, 4, 5), hotspots.map { it.rank })
+        assertFalse(hotspots.any { it.sectionLabel == "1D" })
+
+        // Strictly descending by priorityScore
+        for (i in 1 until hotspots.size) {
+            assertTrue(
+                "Hotspots must be strictly ordered by priorityScore: ${hotspots[i - 1].priorityScore} >= ${hotspots[i].priorityScore}",
+                hotspots[i - 1].priorityScore >= hotspots[i].priorityScore
+            )
+        }
+
+        // Top hotspot is dense 1C (m.025..m.028)
+        val top1 = hotspots[0]
+        assertEquals("1C", top1.sectionLabel)
+        assertEquals(25, top1.startMeasure)
+        assertEquals(28, top1.endMeasure)
+        assertEquals(4, top1.totalIssues)
+        assertEquals(3, top1.criticalCount)
+        assertEquals(4, top1.harmonyCount)
+        assertEquals(0, top1.rhythmCount)
+        assertTrue("Expected 3rd-1・3rd-2 in primaryCauseJa, got: ${top1.primaryCauseJa}", top1.primaryCauseJa.contains("3rd-1・3rd-2"))
+        assertTrue("Expected pitch/wrong-tone cause, got: ${top1.primaryCauseJa}", top1.primaryCauseJa.contains("音程/誤音"))
+
+        // Second hotspot is 1B (rhythm spread + tempo rushing)
+        val top2 = hotspots[1]
+        assertEquals("1B", top2.sectionLabel)
+        assertEquals(0, top2.harmonyCount)
+        assertEquals(3, top2.rhythmCount)
+        assertEquals("アタック縦ずれ・テンポ変動", top2.primaryCauseJa)
+    }
+
+    @Test
+    fun sectionHotspotRanker_fallsBackToEightMeasureChunksWhenScoreIsNullOrUnmarked() {
+        val issues = listOf(
+            // Chunk 2 (m.009–m.016): 2 CRITICAL -> rank 1
+            issue("m10", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.CRITICAL, 10, attributedParts = listOf("Lead")),
+            issue("m14", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.CRITICAL, 14, attributedParts = listOf("Lead")),
+            // Chunk 1 (m.001–m.008): 1 WARNING -> rank 2
+            issue("m3", IssueCategory.RHYTHM, IssueType.RHYTHM_RUSHING, IssueSeverity.WARNING, 3),
+            // Chunk 3 (m.017–m.020): 1 CRITICAL -> rank 2 (higher than 1 WARNING)
+            issue("m18", IssueCategory.RHYTHM, IssueType.RHYTHM_DRAGGING, IssueSeverity.CRITICAL, 18)
+        )
+        val rep = report(totalMeasures = 20, issues = issues, diagnostics = emptyList())
+
+        val hotspots = SectionHotspotRanker.rankTopHotspots(rep, score = null, maxCount = 5)
+        assertEquals(3, hotspots.size)
+        assertEquals("m.009–m.016", hotspots[0].sectionLabel)
+        assertEquals(9, hotspots[0].startMeasure)
+        assertEquals(16, hotspots[0].endMeasure)
+        assertEquals("m.017–m.020", hotspots[1].sectionLabel)
+        assertEquals(17, hotspots[1].startMeasure)
+        assertEquals(20, hotspots[1].endMeasure)
+        assertEquals("m.001–m.008", hotspots[2].sectionLabel)
+        assertEquals(1, hotspots[2].startMeasure)
+        assertEquals(8, hotspots[2].endMeasure)
+
+        // Strict priority ordering
+        assertTrue(hotspots[0].priorityScore >= hotspots[1].priorityScore)
+        assertTrue(hotspots[1].priorityScore >= hotspots[2].priorityScore)
+    }
+
+    @Test
+    fun sectionHotspotRanker_returnsEmptyListForZeroIssues() {
+        val cleanReport = report(totalMeasures = 16, issues = emptyList(), diagnostics = emptyList())
+        assertTrue(SectionHotspotRanker.rankTopHotspots(cleanReport, sevenPartScore()).isEmpty())
+        assertTrue(SectionHotspotRanker.rankTopHotspots(cleanReport, null).isEmpty())
     }
 }

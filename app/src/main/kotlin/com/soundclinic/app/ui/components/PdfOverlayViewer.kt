@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,9 +19,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
@@ -28,6 +35,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -77,6 +85,38 @@ fun PdfOverlayViewer(
     }
     val validBitmap = pageBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     val imageBitmap = remember(validBitmap) { validBitmap?.asImageBitmap() }
+    var viewportTransform by remember { mutableStateOf(PdfViewportTransform()) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val latestOnSelectMeasure by rememberUpdatedState(onSelectMeasure)
+
+    LaunchedEffect(currentPage, totalPages) {
+        viewportTransform = PdfViewportTransform()
+    }
+
+    fun applyStepZoom(targetZoom: Float) {
+        val bmp = imageBitmap
+        if (bmp == null || viewportSize.width <= 0 || viewportSize.height <= 0) {
+            viewportTransform = PdfViewportTransform(
+                zoom = targetZoom.coerceIn(PdfOverlayGeometry.MIN_ZOOM, PdfOverlayGeometry.MAX_ZOOM)
+            )
+            return
+        }
+        val baseRect = PdfOverlayGeometry.computeImageDisplayRect(
+            containerWidth = viewportSize.width.toFloat(),
+            containerHeight = viewportSize.height.toFloat(),
+            bitmapWidth = bmp.width,
+            bitmapHeight = bmp.height
+        )
+        val scaleRatio = if (viewportTransform.zoom > 0f) targetZoom / viewportTransform.zoom else 1f
+        viewportTransform = PdfOverlayGeometry.clampPan(
+            containerWidth = viewportSize.width.toFloat(),
+            containerHeight = viewportSize.height.toFloat(),
+            baseImageRect = baseRect,
+            zoom = targetZoom,
+            panX = viewportTransform.panX * scaleRatio,
+            panY = viewportTransform.panY * scaleRatio
+        )
+    }
 
     Column(
         modifier = modifier
@@ -103,24 +143,100 @@ fun PdfOverlayViewer(
             )
         }
 
-        // Swiss folio pagination bar (p.01/23)
+        // Swiss folio pagination bar (p.01/23) + crisp zoom controls ([-] 100% [+])
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SwissColors.NeutralSurface)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = ClinicFormatters.formatPageIndex(currentPage, totalPages),
-                style = MaterialTheme.typography.titleMedium.tabular().copy(fontWeight = FontWeight.Bold),
-                color = SwissColors.Ink
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = ClinicFormatters.formatPageIndex(currentPage, totalPages),
+                    style = MaterialTheme.typography.titleMedium.tabular().copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink,
+                    maxLines = 1,
+                    softWrap = false
+                )
+
+                if (imageBitmap != null && totalPages > 0) {
+                    val canZoomOut = viewportTransform.zoom > PdfOverlayGeometry.MIN_ZOOM + 0.01f
+                    val canZoomIn = viewportTransform.zoom < PdfOverlayGeometry.MAX_ZOOM - 0.01f
+                    val isZoomed = canZoomOut
+                    val zoomPctLabel = "${(viewportTransform.zoom * 100f).roundToInt()}%"
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .border(1.dp, if (canZoomOut) SwissColors.Ink else SwissColors.Hairline)
+                                .background(SwissColors.White)
+                                .clickable(enabled = canZoomOut) {
+                                    applyStepZoom(PdfOverlayGeometry.nextZoomOut(viewportTransform.zoom))
+                                }
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "-",
+                                style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
+                                color = if (canZoomOut) SwissColors.Ink else SwissColors.InkMuted,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .border(1.dp, if (isZoomed) SwissColors.SwissRed else SwissColors.Hairline)
+                                .background(if (isZoomed) SwissColors.SwissRedTint else SwissColors.White)
+                                .clickable(enabled = isZoomed) {
+                                    viewportTransform = PdfViewportTransform()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = zoomPctLabel,
+                                style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                                color = if (isZoomed) SwissColors.SwissRed else SwissColors.InkSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .border(1.dp, if (canZoomIn) SwissColors.Ink else SwissColors.Hairline)
+                                .background(SwissColors.White)
+                                .clickable(enabled = canZoomIn) {
+                                    applyStepZoom(PdfOverlayGeometry.nextZoomIn(viewportTransform.zoom))
+                                }
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "+",
+                                style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
+                                color = if (canZoomIn) SwissColors.Ink else SwissColors.InkMuted,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 val canPrev = totalPages > 0 && currentPage > 0
                 val canNext = totalPages > 0 && currentPage < totalPages - 1
@@ -130,9 +246,9 @@ fun PdfOverlayViewer(
                         .border(1.dp, if (canPrev) SwissColors.Ink else SwissColors.Hairline)
                         .background(SwissColors.White)
                         .clickable(enabled = canPrev) { onSelectPage(currentPage - 1) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     ChevronLeftIcon(
                         color = if (canPrev) SwissColors.Ink else SwissColors.InkMuted,
@@ -141,7 +257,9 @@ fun PdfOverlayViewer(
                     Text(
                         text = "前ページ",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (canPrev) SwissColors.Ink else SwissColors.InkMuted
+                        color = if (canPrev) SwissColors.Ink else SwissColors.InkMuted,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -150,14 +268,16 @@ fun PdfOverlayViewer(
                         .border(1.dp, if (canNext) SwissColors.Ink else SwissColors.Hairline)
                         .background(SwissColors.White)
                         .clickable(enabled = canNext) { onSelectPage(currentPage + 1) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = "次ページ",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (canNext) SwissColors.Ink else SwissColors.InkMuted
+                        color = if (canNext) SwissColors.Ink else SwissColors.InkMuted,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     ChevronRightIcon(
                         color = if (canNext) SwissColors.Ink else SwissColors.InkMuted,
@@ -211,17 +331,82 @@ fun PdfOverlayViewer(
                     .fillMaxWidth()
                     .background(SwissColors.NeutralSurface)
                     .padding(12.dp)
+                    .border(1.dp, SwissColors.Hairline)
+                    .clipToBounds()
+                    .onSizeChanged { newSize ->
+                        viewportSize = newSize
+                        if (newSize.width > 0 && newSize.height > 0 && viewportTransform.zoom > PdfOverlayGeometry.MIN_ZOOM) {
+                            val baseRect = PdfOverlayGeometry.computeImageDisplayRect(
+                                containerWidth = newSize.width.toFloat(),
+                                containerHeight = newSize.height.toFloat(),
+                                bitmapWidth = imageBitmap.width,
+                                bitmapHeight = imageBitmap.height
+                            )
+                            viewportTransform = PdfOverlayGeometry.clampPan(
+                                containerWidth = newSize.width.toFloat(),
+                                containerHeight = newSize.height.toFloat(),
+                                baseImageRect = baseRect,
+                                zoom = viewportTransform.zoom,
+                                panX = viewportTransform.panX,
+                                panY = viewportTransform.panY
+                            )
+                        }
+                    }
             ) {
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
+                        .pointerInput(currentPage, imageBitmap.width, imageBitmap.height) {
+                            detectTransformGestures { centroid, pan, zoomChange, _ ->
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                if (w <= 0f || h <= 0f) return@detectTransformGestures
+
+                                val old = viewportTransform
+                                val zoomChanged = abs(zoomChange - 1f) > 1e-4f
+                                if (!zoomChanged && old.zoom <= PdfOverlayGeometry.MIN_ZOOM + 1e-4f) {
+                                    return@detectTransformGestures
+                                }
+
+                                val baseRect = PdfOverlayGeometry.computeImageDisplayRect(
+                                    containerWidth = w,
+                                    containerHeight = h,
+                                    bitmapWidth = imageBitmap.width,
+                                    bitmapHeight = imageBitmap.height
+                                )
+                                val nextZoom = (old.zoom * zoomChange).coerceIn(
+                                    PdfOverlayGeometry.MIN_ZOOM,
+                                    PdfOverlayGeometry.MAX_ZOOM
+                                )
+                                val ratio = if (old.zoom > 0f) nextZoom / old.zoom else 1f
+                                val dx = centroid.x - w * 0.5f
+                                val dy = centroid.y - h * 0.5f
+                                val rawPanX = old.panX * ratio + dx * (1f - ratio) + pan.x
+                                val rawPanY = old.panY * ratio + dy * (1f - ratio) + pan.y
+
+                                viewportTransform = PdfOverlayGeometry.clampPan(
+                                    containerWidth = w,
+                                    containerHeight = h,
+                                    baseImageRect = baseRect,
+                                    zoom = nextZoom,
+                                    panX = rawPanX,
+                                    panY = rawPanY
+                                )
+                            }
+                        }
                         .pointerInput(currentPageBoxes, imageBitmap.width, imageBitmap.height) {
                             detectTapGestures { tap ->
-                                val imgRect = PdfOverlayGeometry.computeImageDisplayRect(
+                                val baseRect = PdfOverlayGeometry.computeImageDisplayRect(
                                     containerWidth = size.width.toFloat(),
                                     containerHeight = size.height.toFloat(),
                                     bitmapWidth = imageBitmap.width,
                                     bitmapHeight = imageBitmap.height
+                                )
+                                val imgRect = PdfOverlayGeometry.applyTransform(
+                                    baseRect = baseRect,
+                                    containerWidth = size.width.toFloat(),
+                                    containerHeight = size.height.toFloat(),
+                                    transform = viewportTransform
                                 )
                                 val hitBox = PdfOverlayGeometry.hitTestBox(
                                     boxes = currentPageBoxes,
@@ -230,18 +415,26 @@ fun PdfOverlayViewer(
                                     imageRect = imgRect
                                 )
                                 if (hitBox != null) {
-                                    onSelectMeasure(hitBox.measureNumber)
+                                    latestOnSelectMeasure(hitBox.measureNumber)
                                 }
                             }
                         }
                 ) {
-                    val imgRect = PdfOverlayGeometry.computeImageDisplayRect(
+                    val baseRect = PdfOverlayGeometry.computeImageDisplayRect(
                         containerWidth = size.width,
                         containerHeight = size.height,
                         bitmapWidth = imageBitmap.width,
                         bitmapHeight = imageBitmap.height
                     )
-                    if (pageBitmap == null || pageBitmap.isRecycled || imgRect.width <= 0f || imgRect.height <= 0f) {
+                    val imgRect = PdfOverlayGeometry.applyTransform(
+                        baseRect = baseRect,
+                        containerWidth = size.width,
+                        containerHeight = size.height,
+                        transform = viewportTransform
+                    )
+                    val drawWidthPx = imgRect.width.roundToInt()
+                    val drawHeightPx = imgRect.height.roundToInt()
+                    if (pageBitmap == null || pageBitmap.isRecycled || drawWidthPx <= 0 || drawHeightPx <= 0) {
                         return@Canvas
                     }
 
@@ -254,7 +447,7 @@ fun PdfOverlayViewer(
                     drawImage(
                         image = imageBitmap,
                         dstOffset = IntOffset(imgRect.left.roundToInt(), imgRect.top.roundToInt()),
-                        dstSize = IntSize(imgRect.width.roundToInt(), imgRect.height.roundToInt())
+                        dstSize = IntSize(drawWidthPx, drawHeightPx)
                     )
                     drawRect(
                         color = SwissColors.Hairline,

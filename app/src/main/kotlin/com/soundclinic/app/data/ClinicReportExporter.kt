@@ -3,6 +3,8 @@ package com.soundclinic.app.data
 import com.soundclinic.app.ui.components.PartHealthAggregator
 import com.soundclinic.app.ui.components.RehearsalHealthScore
 import com.soundclinic.app.ui.components.RehearsalScoreCalculator
+import com.soundclinic.app.ui.components.SectionHotspot
+import com.soundclinic.app.ui.components.SectionHotspotRanker
 import com.soundclinic.app.ui.state.ClinicFormatters
 import com.soundclinic.model.AnalysisReport
 import com.soundclinic.model.ClinicIssue
@@ -49,6 +51,7 @@ object ClinicReportExporter {
         val rhythmCount = report.issues.count { it.category == IssueCategory.RHYTHM }
         val criticalCount = report.issues.count { it.severity == IssueSeverity.CRITICAL }
         val partRows = PartHealthAggregator.buildRows(report.issues, score?.parts.orEmpty())
+        val hotspots = SectionHotspotRanker.rankTopHotspots(report, score, maxCount = 5)
         val keyFifthsByMeasure = buildKeyFifthsMap(score)
         val groupedIssues = groupPrioritizedIssuesBySection(report.issues, score)
 
@@ -74,6 +77,20 @@ object ClinicReportExporter {
                 appendLine("## 注意事項")
                 for (warning in report.warnings) {
                     appendLine("- $warning")
+                }
+            }
+
+            if (hotspots.isNotEmpty()) {
+                appendLine()
+                appendLine("## 優先練習箇所 Top 5")
+                appendLine("| 順位 | セクション | 小節範囲 | 和声 / リズム | 重大 | 主な課題 |")
+                appendLine("| ---: | --- | --- | --- | ---: | --- |")
+                for (hotspot in hotspots) {
+                    val rankText = String.format(Locale.US, "%02d", hotspot.rank)
+                    val rangeText = formatHotspotMeasureRange(hotspot)
+                    appendLine(
+                        "| $rankText | ${escapeMarkdownCell(hotspot.sectionLabel)} | $rangeText | 和声${hotspot.harmonyCount} / リズム${hotspot.rhythmCount} | ${hotspot.criticalCount} | ${escapeMarkdownCell(hotspot.primaryCauseJa)} |"
+                    )
                 }
             }
 
@@ -138,6 +155,7 @@ object ClinicReportExporter {
         val rhythmCount = report.issues.count { it.category == IssueCategory.RHYTHM }
         val criticalCount = report.issues.count { it.severity == IssueSeverity.CRITICAL }
         val partRows = PartHealthAggregator.buildRows(report.issues, score?.parts.orEmpty())
+        val hotspots = SectionHotspotRanker.rankTopHotspots(report, score, maxCount = 5)
         val keyFifthsByMeasure = buildKeyFifthsMap(score)
         val groupedIssues = groupPrioritizedIssuesBySection(report.issues, score)
 
@@ -224,6 +242,24 @@ object ClinicReportExporter {
                     appendLine("  <div>• ${escapeHtml(warning)}</div>")
                 }
                 appendLine("</div>")
+            }
+
+            if (hotspots.isNotEmpty()) {
+                appendLine("<h2>優先練習箇所 Top 5</h2>")
+                appendLine("<table class=\"tnum\">")
+                appendLine("  <thead><tr><th class=\"num\" style=\"width:52px;\">順位</th><th style=\"width:96px;\">セクション</th><th style=\"width:128px;\">小節範囲</th><th style=\"width:136px;\">和声 / リズム</th><th class=\"num\" style=\"width:60px;\">重大</th><th>主な課題</th></tr></thead>")
+                appendLine("  <tbody>")
+                for (hotspot in hotspots) {
+                    val rankText = String.format(Locale.US, "%02d", hotspot.rank)
+                    val rankClass = if (hotspot.rank == 1) "num kpi-accent" else "num"
+                    val critClass = if (hotspot.criticalCount > 0) "num kpi-accent" else "num"
+                    val rangeText = formatHotspotMeasureRange(hotspot)
+                    appendLine(
+                        "    <tr><td class=\"$rankClass\"><strong>$rankText</strong></td><td><strong>${escapeHtml(hotspot.sectionLabel)}</strong></td><td>${escapeHtml(rangeText)}</td><td>和声${hotspot.harmonyCount} / リズム${hotspot.rhythmCount}</td><td class=\"$critClass\">${hotspot.criticalCount}</td><td>${escapeHtml(hotspot.primaryCauseJa)}</td></tr>"
+                    )
+                }
+                appendLine("  </tbody>")
+                appendLine("</table>")
             }
 
             appendLine("<h2>パート別診断サマリー</h2>")
@@ -443,6 +479,13 @@ object ClinicReportExporter {
         }
         return 0.0
     }
+
+    private fun formatHotspotMeasureRange(hotspot: SectionHotspot): String =
+        if (hotspot.startMeasure == hotspot.endMeasure) {
+            ClinicFormatters.formatMeasureIndex(hotspot.startMeasure)
+        } else {
+            "${ClinicFormatters.formatMeasureIndex(hotspot.startMeasure)}–${ClinicFormatters.formatMeasureIndex(hotspot.endMeasure)}"
+        }
 
     private fun escapeMarkdownCell(text: String): String =
         text.replace("|", "\\|").replace("\n", " ").replace("\r", "")

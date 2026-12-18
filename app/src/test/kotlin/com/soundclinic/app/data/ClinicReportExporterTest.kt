@@ -38,6 +38,9 @@ class ClinicReportExporterTest {
         assertTrue(md.contains("楽譜照合診断"))
         assertTrue(md.contains("-14¢"))
         assertTrue(md.contains("118 BPM / 120 BPM"))
+        assertTrue(md.contains("## 優先練習箇所 Top 5"))
+        assertTrue("Hotspots should appear before part summary", md.indexOf("## 優先練習箇所 Top 5") < md.indexOf("## パート別診断サマリー"))
+        assertTrue(md.contains("| 01 | 1A | m.005–m.008 | 和声1 / リズム0 | 1 |"))
         assertTrue(md.contains("## パート別診断サマリー"))
         assertTrue(md.contains("| Lead |"))
         assertTrue(md.contains("| 3rd |"))
@@ -77,7 +80,9 @@ class ClinicReportExporterTest {
         val html = ClinicReportExporter.toSwissHtml(emptyReport)
 
         assertTrue(md.contains("基準超過の指摘はありません"))
+        assertFalse("Empty report must not render hotspot table in Markdown", md.contains("## 優先練習箇所 Top 5"))
         assertTrue(html.contains("基準超過の指摘はありません"))
+        assertFalse("Empty report must not render hotspot table in HTML", html.contains("<h2>優先練習箇所 Top 5</h2>"))
         assertTrue(html.contains("<!DOCTYPE html>"))
         assertTrue(html.contains("font-variant-numeric: tabular-nums"))
     }
@@ -119,6 +124,11 @@ class ClinicReportExporterTest {
 
         assertFalse("Raw <script> tag must never appear in HTML", html.contains("<script>"))
         assertFalse("Raw </script> tag must never appear in HTML", html.contains("</script>"))
+        assertTrue("Hotspot section must appear in Swiss HTML", html.contains("<h2>優先練習箇所 Top 5</h2>"))
+        assertTrue(
+            "Hotspot section must appear before part summary in HTML",
+            html.indexOf("<h2>優先練習箇所 Top 5</h2>") < html.indexOf("<h2>パート別診断サマリー</h2>")
+        )
         assertTrue("Escaped XSS payload should be rendered safely", html.contains(escaped))
         assertTrue("Swiss palette tokens must be present", html.contains("#FFFFFF") && html.contains("#D8D8DE") && html.contains("#E4002B"))
         assertTrue("Flat key note names must appear in HTML", html.contains("B♭3") && html.contains("E♭4"))
