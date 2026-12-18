@@ -316,4 +316,131 @@ class ScoreParserEdgeCaseTest {
         assertEquals(3, doc.notes.size)
         assertEquals(0.5, doc.notes[0].durationSec, 1e-4)
     }
+
+    @Test
+    fun `blocks UTF-16BE XXE entity declarations with and without BOM`() {
+        val xxePayload = """
+            <?xml version="1.0" encoding="UTF-16BE"?>
+            <!DOCTYPE score-partwise [
+              <!ENTITY xxe SYSTEM "file:///etc/passwd">
+            ]>
+            <score-partwise version="4.0">
+              <part-list><score-part id="P1"><part-name>Lead</part-name></score-part></part-list>
+              <part id="P1"><measure number="1"/></part>
+            </score-partwise>
+        """.trimIndent()
+
+        val withoutBom = xxePayload.toByteArray(Charsets.UTF_16BE)
+        val withBom = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + withoutBom
+
+        expectParseFailure { ScoreParser.parseMusicXml(withBom, "xxe_utf16be_bom.xml") }
+        expectParseFailure { ScoreParser.parseMusicXml(withoutBom, "xxe_utf16be_nobom.xml") }
+    }
+
+    @Test
+    fun `blocks XXE entity declaration hidden after 70KB XML comment`() {
+        val paddingComment = "<!-- " + "A".repeat(70 * 1024) + " -->"
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            $paddingComment
+            <!DOCTYPE score-partwise [
+              <!ENTITY bomb "boom">
+            ]>
+            <score-partwise version="4.0">
+              <part-list><score-part id="P1"><part-name>Lead</part-name></score-part></part-list>
+              <part id="P1"><measure number="1"/></part>
+            </score-partwise>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        expectParseFailure { ScoreParser.parseMusicXml(xml, "comment_padded_xxe.xml") }
+    }
+
+    @Test
+    fun `rejects tiny malicious MIDI with huge VLQ and div=1 without OOM or hang`() {
+        // VLQ encoding of 200000 (0x30D40) = 0x8C, 0x9A, 0x40
+        val track = byteArrayOf(
+            0x00, 0xFF.toByte(), 0x58, 0x04, 0x01, 0x06, 0x18, 0x08, // TimeSig 1/64
+            0x00, 0xFF.toByte(), 0x51, 0x03, 0x00, 0x03, 0xE8.toByte(), // Fast tempo (1000 us/quarter) so duration < 24h
+            0x8C.toByte(), 0x9A.toByte(), 0x40, 0xFF.toByte(), 0x2F, 0x00 // VLQ=200000 -> 200,000 measures (> 50,000 cap)
+        )
+        val midi = ByteArrayOutputStream().apply {
+            write("MThd".toByteArray())
+            write(byteArrayOf(0, 0, 0, 6, 0, 1, 0, 1, 0x00, 0x01)) // Format 1, 1 track, div=1
+            write("MTrk".toByteArray())
+            write(byteArrayOf(0, 0, 0, track.size.toByte()))
+            write(track)
+        }.toByteArray()
+
+        assertTrue("Sanity: malicious MIDI is tiny (< 60 bytes)", midi.size < 60)
+        expectParseFailure { ScoreParser.parseMidi(midi, "huge_vlq.mid") }
+    }
+
+    @Test
+    fun `handles NaN and Infinity numeric fields in MusicXML and MuseScore safely without IllegalArgumentException`() {
+        val mxlWithNaN = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <score-partwise version="4.0">
+              <part-list><score-part id="P1"><part-name>Lead</part-name></score-part></part-list>
+              <part id="P1">
+                <measure number="1" width="NaN">
+                  <attributes>
+                    <divisions>NaN</divisions>
+                    <time><beats>4</beats><beat-type>4</beat-type></time>
+                  </attributes>
+                  <direction><sound tempo="Infinity"/></direction>
+                  <note>
+                    <pitch><step>C</step><alter>NaN</alter><octave>4</octave></pitch>
+                    <duration>NaN</duration>
+                  </note>
+                </measure>
+              </part>
+            </score-partwise>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val xmlDoc = ScoreParser.parseMusicXml(mxlWithNaN, "nan_values.xml")
+        assertEquals(1, xmlDoc.measures.size)
+        assertEquals(120.0, xmlDoc.measures[0].tempoBpm, 1e-6)
+        assertTrue(xmlDoc.totalDurationSec.isFinite() && xmlDoc.totalDurationSec > 0.0)
+        assertEquals(1, xmlDoc.notes.size)
+        assertEquals(0.0, xmlDoc.notes[0].durationSec, 1e-9)
+
+        val mscxWithNaN = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <museScore version="4.70">
+              <Score>
+                <Part id="1"><Staff/><Instrument><longName>Lead</longName></Instrument></Part>
+                <Staff id="1">
+                  <Measure len="Infinity/4">
+                    <voice>
+                      <Tempo><tempo>NaN</tempo></Tempo>
+                      <Tuplet><normalNotes>NaN</normalNotes><actualNotes>Infinity</actualNotes></Tuplet>
+                      <Chord><durationType>quarter</durationType><Note><pitch>60</pitch></Note></Chord>
+                      <endTuplet/>
+                    </voice>
+                  </Measure>
+                </Staff>
+              </Score>
+            </museScore>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val mscxDoc = ScoreParser.parseMuseScore(mscxWithNaN, "nan_values.mscx")
+        assertEquals(1, mscxDoc.measures.size)
+        assertEquals(120.0, mscxDoc.measures[0].tempoBpm, 1e-6)
+        assertTrue(mscxDoc.totalDurationSec.isFinite() && mscxDoc.totalDurationSec > 0.0)
+        assertEquals(1, mscxDoc.notes.size)
+    }
+
+    @Test
+    fun `blocks ZIP archives exceeding 1024 entries`() {
+        val manyEntriesZip = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                for (i in 0 until 1030) {
+                    zos.putNextEntry(ZipEntry("e$i.txt"))
+                    zos.closeEntry()
+                }
+            }
+            baos.toByteArray()
+        }
+        expectParseFailure { ScoreParser.parseMusicXml(manyEntriesZip, "too_many_entries.mxl") }
+    }
 }

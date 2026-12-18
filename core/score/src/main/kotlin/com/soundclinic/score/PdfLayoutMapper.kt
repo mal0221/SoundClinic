@@ -23,8 +23,8 @@ data class GrayscalePage(
         require(pageIndex >= 0) { "GrayscalePage.pageIndex must be >= 0, was $pageIndex" }
         require(width > 0) { "GrayscalePage.width must be > 0, was $width" }
         require(height > 0) { "GrayscalePage.height must be > 0, was $height" }
-        require(luma.size == width * height) {
-            "GrayscalePage.luma size (${luma.size}) must equal width * height (${width * height})"
+        require(width.toLong() * height.toLong() == luma.size.toLong()) {
+            "GrayscalePage.luma size (${luma.size}) must equal width * height (${width.toLong() * height.toLong()})"
         }
     }
 

@@ -21,6 +21,7 @@ object ScoreTimelineBuilder {
     private const val MIN_CHORD_SLICE_SEC = 0.030
     private const val ONSET_COALESCE_WINDOW_SEC = 0.020
     private const val EPSILON_SEC = 1e-6
+    private const val MAX_TIMELINE_FRAMES = 2_000_000
 
     private data class PitchedNoteSpan(
         val startSec: Double,
@@ -93,7 +94,11 @@ object ScoreTimelineBuilder {
         }
 
         val measures = score.measures
-        val frameCount = floor(score.totalDurationSec / hopSec).toInt() + 1
+        val rawFrameCount = floor(score.totalDurationSec / hopSec) + 1.0
+        require(rawFrameCount.isFinite() && rawFrameCount <= MAX_TIMELINE_FRAMES) {
+            "Timeline frame count ($rawFrameCount) exceeds safe maximum ($MAX_TIMELINE_FRAMES); increase hopSec"
+        }
+        val frameCount = rawFrameCount.toInt()
         val frames = ArrayList<ScoreTimelineFrame>(frameCount)
 
         // Sweep-line active span indices (spans are sorted by startSec)

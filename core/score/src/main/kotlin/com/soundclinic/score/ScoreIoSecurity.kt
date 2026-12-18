@@ -8,6 +8,7 @@ import org.xml.sax.InputSource
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.StringReader
+import java.nio.charset.Charset
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import javax.xml.XMLConstants
@@ -18,15 +19,24 @@ import javax.xml.parsers.DocumentBuilderFactory
  *
  * Enforces:
  * - Uncompressed ZIP entry cap (<= 32 MB) with streaming byte counting (zip-bomb safe).
+ * - ZIP entry count cap (<= 1024 entries).
  * - Path traversal rejection on ZIP entry names and container rootfile paths.
- * - XXE / external DTD / entity-expansion blocking while permitting MusicXML DOCTYPE headers.
+ * - XXE / external DTD / internal DTD subset / entity-expansion blocking while permitting MusicXML DOCTYPE headers.
  */
 internal object ScoreIoSecurity {
     const val MAX_UNCOMPRESSED_ENTRY_BYTES: Long = 32L * 1024L * 1024L
+    const val MAX_ZIP_ENTRIES: Int = 1024
     private const val MAX_TOTAL_EXTRACTED_BYTES: Long = 64L * 1024L * 1024L
     private const val BUFFER_SIZE = 8192
 
     private val ENTITY_DECL_REGEX = Regex("<!ENTITY\\b", RegexOption.IGNORE_CASE)
+    private val INTERNAL_DTD_SUBSET_REGEX = Regex(
+        "<!DOCTYPE\\b[^>]*\\[",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+
+    fun parseFiniteDouble(raw: String?): Double? =
+        raw?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
 
     fun isZipMagic(bytes: ByteArray): Boolean =
         bytes.size >= 4 &&
@@ -61,11 +71,18 @@ internal object ScoreIoSecurity {
     ): Map<String, ByteArray> {
         val result = LinkedHashMap<String, ByteArray>()
         var totalRead = 0L
+        var entryCount = 0
 
         try {
             ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
                 var entry: ZipEntry? = zis.nextEntry
                 while (entry != null) {
+                    entryCount++
+                    if (entryCount > MAX_ZIP_ENTRIES) {
+                        throw ScoreParseException(
+                            "ZIP archive exceeds maximum allowed entry count ($MAX_ZIP_ENTRIES)"
+                        )
+                    }
                     val rawName = entry.name
                     if (!entry.isDirectory) {
                         val safeName = normalizeAndValidateZipPath(rawName)
@@ -118,8 +135,10 @@ internal object ScoreIoSecurity {
 
     /**
      * Parses XML bytes securely:
-     * - Allows DOCTYPE declarations (required for MusicXML `<!DOCTYPE score-partwise ...>`).
-     * - Rejects any `<!ENTITY` declarations (blocks XXE & billion-laughs attacks).
+     * - Enables `XMLConstants.FEATURE_SECURE_PROCESSING`.
+     * - Allows external-less MusicXML `<!DOCTYPE score-partwise ...>` declarations.
+     * - Decodes full payload using BOM/XML-1.0 encoding detection (UTF-8, UTF-16BE/LE, UTF-32BE/LE)
+     *   plus null-stripped raw byte scan to reject any `<!ENTITY` or internal DTD subset (`<!DOCTYPE ... [`).
      * - Disables external general entities, external parameter entities, and external DTD loading.
      */
     fun parseXmlSecurely(xmlBytes: ByteArray): Document {
@@ -130,11 +149,16 @@ internal object ScoreIoSecurity {
             throw ScoreParseException("XML content exceeds maximum allowed size ($MAX_UNCOMPRESSED_ENTRY_BYTES bytes)")
         }
 
-        // Fast defense-in-depth scan against inline entity declarations (XXE / Billion Laughs)
-        val headerPreviewLen = minOf(xmlBytes.size, 65536)
-        val preview = String(xmlBytes, 0, headerPreviewLen, Charsets.UTF_8)
-        if (ENTITY_DECL_REGEX.containsMatchIn(preview)) {
-            throw ScoreParseException("XML entity declarations are disallowed for security reasons")
+        // Full-document security scan across UTF-8 / UTF-16BE / UTF-16LE / UTF-32BE / UTF-32LE
+        val decodedFullText = decodeXmlTextForSecurityScan(xmlBytes)
+        if (ENTITY_DECL_REGEX.containsMatchIn(decodedFullText) ||
+            INTERNAL_DTD_SUBSET_REGEX.containsMatchIn(decodedFullText)
+        ) {
+            throw ScoreParseException("XML entity declarations and internal DTD subsets are disallowed for security reasons")
+        }
+        // Fallback raw scan stripping null bytes (catches null-interleaved UTF-16/UTF-32 without BOM)
+        if (containsRawEntityOrInternalDtd(xmlBytes)) {
+            throw ScoreParseException("XML entity declarations and internal DTD subsets are disallowed for security reasons")
         }
 
         try {
@@ -142,6 +166,7 @@ internal object ScoreIoSecurity {
                 isNamespaceAware = false
                 isXIncludeAware = false
                 isExpandEntityReferences = false
+                setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
                 setFeature("http://apache.org/xml/features/disallow-doctype-decl", false)
                 setFeature("http://xml.org/sax/features/external-general-entities", false)
                 setFeature("http://xml.org/sax/features/external-parameter-entities", false)
@@ -162,6 +187,82 @@ internal object ScoreIoSecurity {
         } catch (e: Exception) {
             throw ScoreParseException("Malformed XML score document: ${e.message}", e)
         }
+    }
+
+    private fun decodeXmlTextForSecurityScan(bytes: ByteArray): String {
+        val (charset, offset) = detectXmlCharset(bytes)
+        return String(bytes, offset, bytes.size - offset, charset)
+    }
+
+    private fun detectXmlCharset(bytes: ByteArray): Pair<Charset, Int> {
+        val n = bytes.size
+        // Check BOMs first
+        if (n >= 4) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            if (b0 == 0x00 && b1 == 0x00 && b2 == 0xFE && b3 == 0xFF) {
+                return Charset.forName("UTF-32BE") to 4
+            }
+            if (b0 == 0xFF && b1 == 0xFE && b2 == 0x00 && b3 == 0x00) {
+                return Charset.forName("UTF-32LE") to 4
+            }
+        }
+        if (n >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xEF &&
+            (bytes[1].toInt() and 0xFF) == 0xBB &&
+            (bytes[2].toInt() and 0xFF) == 0xBF
+        ) {
+            return Charsets.UTF_8 to 3
+        }
+        if (n >= 2) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 0xFE && b1 == 0xFF) return Charsets.UTF_16BE to 2
+            if (b0 == 0xFF && b1 == 0xFE) return Charsets.UTF_16LE to 2
+        }
+        // XML 1.0 Appendix F: BOM-less UTF-32 / UTF-16 autodetection from initial '<' / whitespace
+        if (n >= 4) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            if (b0 == 0x00 && b1 == 0x00 && b2 == 0x00 && b3 != 0x00) {
+                return Charset.forName("UTF-32BE") to 0
+            }
+            if (b0 != 0x00 && b1 == 0x00 && b2 == 0x00 && b3 == 0x00) {
+                return Charset.forName("UTF-32LE") to 0
+            }
+            if (b0 == 0x00 && b1 != 0x00 && b2 == 0x00 && b3 != 0x00) {
+                return Charsets.UTF_16BE to 0
+            }
+            if (b0 != 0x00 && b1 == 0x00 && b2 != 0x00 && b3 == 0x00) {
+                return Charsets.UTF_16LE to 0
+            }
+        }
+        return Charsets.UTF_8 to 0
+    }
+
+    /**
+     * Scans raw bytes ignoring NUL bytes (0x00) for ASCII `<!ENTITY` sequences as defense-in-depth
+     * when encoding cannot be inferred from the file header.
+     */
+    private fun containsRawEntityOrInternalDtd(bytes: ByteArray): Boolean {
+        val target = "<!ENTITY"
+        var matchIdx = 0
+        for (raw in bytes) {
+            val b = raw.toInt() and 0xFF
+            if (b == 0) continue
+            val ch = b.toChar().uppercaseChar()
+            if (ch == target[matchIdx]) {
+                matchIdx++
+                if (matchIdx == target.length) return true
+            } else {
+                matchIdx = if (ch == target[0]) 1 else 0
+            }
+        }
+        return false
     }
 
     fun childElements(parent: Node): List<Element> {

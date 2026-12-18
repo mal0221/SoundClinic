@@ -16,6 +16,8 @@ import kotlin.math.roundToLong
 internal object MidiParser {
 
     private const val DEFAULT_US_PER_QUARTER = 500_000L // 120.0 BPM
+    private const val MAX_MEASURES = 50_000
+    private const val MAX_DURATION_SEC = 86_400.0
     private val DEFAULT_TIME_SIG = TimeSignature(4, 4)
 
     private data class TempoEvent(
@@ -250,6 +252,9 @@ internal object MidiParser {
 
         while (reader.position < chunkEnd) {
             val delta = reader.readVlq(chunkEnd)
+            if (delta < 0L || delta > Long.MAX_VALUE - tick) {
+                throw ScoreParseException("MIDI tick accumulation overflow in track $trackIndex")
+            }
             tick += delta
 
             if (reader.position >= chunkEnd) {
@@ -615,8 +620,19 @@ internal object MidiParser {
 
         val minResidualTicks = max(1L, (ticksPerQuarter / 8.0).roundToLong())
         val effectiveEndTick = max(totalEndTick, (DEFAULT_TIME_SIG.beatsPerMeasure * ticksPerQuarter).roundToLong())
+        val totalDurationSec = tickToSec(effectiveEndTick, tempoMap)
+        if (!totalDurationSec.isFinite() || totalDurationSec > MAX_DURATION_SEC) {
+            throw ScoreParseException(
+                "MIDI total duration (${totalDurationSec}s) exceeds maximum allowed duration (${MAX_DURATION_SEC}s)"
+            )
+        }
 
         while (cursorTick < effectiveEndTick) {
+            if (measureNumber > MAX_MEASURES) {
+                throw ScoreParseException(
+                    "MIDI measure count exceeds maximum allowed limit ($MAX_MEASURES)"
+                )
+            }
             // Ignore tiny trailing end-of-track overshoot with no notes
             if (spans.isNotEmpty() && cursorTick >= maxNoteEndTick && (effectiveEndTick - cursorTick) < minResidualTicks) {
                 break

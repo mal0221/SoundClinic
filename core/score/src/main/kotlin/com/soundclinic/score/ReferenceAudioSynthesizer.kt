@@ -18,6 +18,8 @@ object ReferenceAudioSynthesizer {
     private const val TARGET_PEAK_AMPLITUDE = 0.85
     private const val ATTACK_SEC = 0.012
     private const val RELEASE_SEC = 0.020
+    private const val MAX_SNIPPET_DURATION_SEC = 600.0
+    private const val MAX_SNIPPET_SAMPLES = 60_000_000L
     private val HARMONIC_WEIGHTS = doubleArrayOf(1.0, 0.50, 0.25, 0.12, 0.06)
 
     /**
@@ -44,7 +46,15 @@ object ReferenceAudioSynthesizer {
             return FloatArray(0)
         }
 
-        val totalSamples = ((endSec - startSec) * sampleRate).roundToInt()
+        val durationSec = endSec - startSec
+        require(durationSec.isFinite() && durationSec <= MAX_SNIPPET_DURATION_SEC) {
+            "Snippet duration (${durationSec}s) exceeds maximum allowed (${MAX_SNIPPET_DURATION_SEC}s)"
+        }
+        val rawSamples = durationSec * sampleRate
+        require(rawSamples.isFinite() && rawSamples <= MAX_SNIPPET_SAMPLES) {
+            "Requested snippet sample count ($rawSamples) exceeds maximum allowed ($MAX_SNIPPET_SAMPLES)"
+        }
+        val totalSamples = rawSamples.roundToInt()
         if (totalSamples <= 0) {
             return FloatArray(0)
         }

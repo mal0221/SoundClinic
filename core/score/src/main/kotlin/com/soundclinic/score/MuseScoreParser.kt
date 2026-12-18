@@ -413,13 +413,15 @@ internal object MuseScoreParser {
                         }
 
                         "Tempo" -> {
-                            val bps = ScoreIoSecurity.firstChildText(child, "tempo")?.toDoubleOrNull()
-                            if (bps != null && bps > 0.0) {
+                            val bps = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(child, "tempo"))
+                            if (bps != null && bps > 0.0 && bps <= 200.0) {
                                 // MuseScore stores <tempo> in quarter-note beats per second
                                 val rawBpm = bps * 60.0
                                 val cleanBpm = round(rawBpm * 100.0) / 100.0
-                                measureTempoPoints.removeAll { kotlin.math.abs(it.beatOffset - beatCursor) < 1e-6 }
-                                measureTempoPoints.add(TempoPoint(beatCursor, cleanBpm))
+                                if (cleanBpm.isFinite() && cleanBpm > 0.0) {
+                                    measureTempoPoints.removeAll { kotlin.math.abs(it.beatOffset - beatCursor) < 1e-6 }
+                                    measureTempoPoints.add(TempoPoint(beatCursor, cleanBpm))
+                                }
                             }
                         }
 
@@ -654,9 +656,10 @@ internal object MuseScoreParser {
     }
 
     private fun parseTupletRatio(tupletEl: Element): Double {
-        val normal = ScoreIoSecurity.firstChildText(tupletEl, "normalNotes")?.toDoubleOrNull() ?: 2.0
-        val actual = ScoreIoSecurity.firstChildText(tupletEl, "actualNotes")?.toDoubleOrNull() ?: 3.0
-        return if (normal > 0.0 && actual > 0.0) normal / actual else 1.0
+        val normal = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(tupletEl, "normalNotes")) ?: 2.0
+        val actual = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(tupletEl, "actualNotes")) ?: 3.0
+        val ratio = if (normal > 0.0 && actual > 0.0) normal / actual else 1.0
+        return if (ratio.isFinite() && ratio > 0.0) ratio else 1.0
     }
 
     private fun currentTupletMultiplier(stack: ArrayDeque<Double>): Double {
@@ -700,10 +703,10 @@ internal object MuseScoreParser {
         if (raw.isNullOrBlank()) return null
         val parts = raw.trim().split('/')
         if (parts.size != 2) return null
-        val num = parts[0].trim().toDoubleOrNull() ?: return null
-        val den = parts[1].trim().toDoubleOrNull() ?: return null
+        val num = ScoreIoSecurity.parseFiniteDouble(parts[0]) ?: return null
+        val den = ScoreIoSecurity.parseFiniteDouble(parts[1]) ?: return null
         if (den == 0.0) return null
-        return 4.0 * num / den
+        return (4.0 * num / den).takeIf { it.isFinite() }
     }
 
     private fun extractPlainText(node: Node?): String {
