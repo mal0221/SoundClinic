@@ -19,6 +19,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -138,6 +140,7 @@ fun MeasureDetailSheet(
 
                 Box(
                     modifier = Modifier
+                        .semantics { contentDescription = "詳細を閉じる" }
                         .border(1.dp, SwissColors.Hairline)
                         .background(SwissColors.White)
                         .clickable(onClick = onDismiss)
