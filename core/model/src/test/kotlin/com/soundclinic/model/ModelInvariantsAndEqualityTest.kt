@@ -341,4 +341,148 @@ class ModelInvariantsAndEqualityTest {
         assertEquals(5, AnalysisStage.entries.size)
         assertEquals(3, AnalysisMode.entries.size)
     }
+
+    @Test
+    fun `equals and hashCode honor signed zero contract across custom equals models`() {
+        val framePos = ScoreTimelineFrame(0.0, 1, 0.0, FloatArray(12), intArrayOf(60), false)
+        val frameNeg = ScoreTimelineFrame(-0.0, 1, 0.0, FloatArray(12), intArrayOf(60), false)
+        assertNotEquals(framePos, frameNeg)
+        assertNotEquals(framePos.hashCode(), frameNeg.hashCode())
+
+        val frameChromaDiff = ScoreTimelineFrame(
+            0.0,
+            1,
+            0.0,
+            FloatArray(12) { if (it == 0) 1f else 0f },
+            intArrayOf(60),
+            false
+        )
+        assertNotEquals(framePos, frameChromaDiff)
+
+        val slicePos = ChordSlice(0.0, 1.0, 1, 0.0, intArrayOf(60), emptyMap())
+        val sliceNeg = ChordSlice(-0.0, 1.0, 1, 0.0, intArrayOf(60), emptyMap())
+        assertNotEquals(slicePos, sliceNeg)
+        assertNotEquals(slicePos.hashCode(), sliceNeg.hashCode())
+
+        val issuePos = ClinicIssue(
+            id = "iss-zero",
+            category = IssueCategory.HARMONY,
+            type = IssueType.HARMONY_FLAT,
+            severity = IssueSeverity.WARNING,
+            measureNumber = 1,
+            beatInMeasure = 0.0,
+            scoreStartSec = 0.0,
+            scoreEndSec = 1.0,
+            audioStartSec = 0.0,
+            audioEndSec = 1.0,
+            deviationCents = 0.0,
+            deviationMs = 0.0,
+            titleJa = "テスト",
+            detailJa = "詳細",
+            adviceJa = "助言"
+        )
+        val issueNegBeat = issuePos.copy(beatInMeasure = -0.0)
+        val issueNegCents = issuePos.copy(deviationCents = -0.0)
+        assertNotEquals(issuePos, issueNegBeat)
+        assertNotEquals(issuePos.hashCode(), issueNegBeat.hashCode())
+        assertNotEquals(issuePos, issueNegCents)
+        assertNotEquals(issuePos.hashCode(), issueNegCents.hashCode())
+    }
+
+    @Test
+    fun `array and map element invariants reject NaN, Infinity, and out-of-range MIDI values`() {
+        // AudioBuffer allows empty array but rejects NaN / Infinity samples
+        val emptyBuf = AudioBuffer(floatArrayOf(), 44100)
+        assertEquals(0.0, emptyBuf.durationSec, 1e-9)
+        assertThrows(IllegalArgumentException::class.java) {
+            AudioBuffer(floatArrayOf(0.0f, Float.NaN), 44100)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AudioBuffer(floatArrayOf(Float.POSITIVE_INFINITY), 44100)
+        }
+
+        // ScoreTimelineFrame chroma & activeMidiPitches validation
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreTimelineFrame(0.0, 1, 0.0, FloatArray(12) { -0.1f }, intArrayOf(), true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreTimelineFrame(0.0, 1, 0.0, FloatArray(12) { if (it == 3) Float.NaN else 0f }, intArrayOf(), true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreTimelineFrame(0.0, 1, 0.0, FloatArray(12), intArrayOf(-1), false)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreTimelineFrame(0.0, 1, 0.0, FloatArray(12), intArrayOf(128), false)
+        }
+
+        // ChordSlice expectedPitches & partByPitch keys validation
+        assertThrows(IllegalArgumentException::class.java) {
+            ChordSlice(0.0, 1.0, 1, 0.0, intArrayOf(128), emptyMap())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ChordSlice(0.0, 1.0, 1, 0.0, intArrayOf(60), mapOf(-1 to listOf("P1")))
+        }
+
+        // ScoreReferenceTimeline onsetTimesSec & measureOnsetTimesSec validation
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreReferenceTimeline(0.05, emptyList(), emptyList(), doubleArrayOf(-0.1), emptyMap())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreReferenceTimeline(0.05, emptyList(), emptyList(), doubleArrayOf(Double.NaN), emptyMap())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreReferenceTimeline(0.05, emptyList(), emptyList(), doubleArrayOf(), mapOf(0 to 0.0))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ScoreReferenceTimeline(0.05, emptyList(), emptyList(), doubleArrayOf(), mapOf(1 to Double.POSITIVE_INFINITY))
+        }
+    }
+
+    @Test
+    fun `ClinicIssue and AnalysisReport validate optional numeric fields and titleJa`() {
+        val baseIssue = ClinicIssue(
+            id = "iss-opt",
+            category = IssueCategory.RHYTHM,
+            type = IssueType.RHYTHM_RUSHING,
+            severity = IssueSeverity.CRITICAL,
+            measureNumber = 4,
+            beatInMeasure = 1.0,
+            scoreStartSec = 6.0,
+            scoreEndSec = 7.0,
+            audioStartSec = 5.9,
+            audioEndSec = 6.9,
+            titleJa = "テンポ走り",
+            detailJa = "詳細",
+            adviceJa = "助言"
+        )
+        assertThrows(IllegalArgumentException::class.java) { baseIssue.copy(deviationCents = Double.NaN) }
+        assertThrows(IllegalArgumentException::class.java) { baseIssue.copy(deviationMs = Double.POSITIVE_INFINITY) }
+        assertThrows(IllegalArgumentException::class.java) { baseIssue.copy(localBpm = 0.0) }
+        assertThrows(IllegalArgumentException::class.java) { baseIssue.copy(localBpm = Double.NaN) }
+        assertThrows(IllegalArgumentException::class.java) { baseIssue.copy(expectedBpm = -120.0) }
+        assertThrows(IllegalArgumentException::class.java) { baseIssue.copy(expectedMidiPitches = intArrayOf(60, 128)) }
+        assertThrows(IllegalArgumentException::class.java) { baseIssue.copy(titleJa = "   ") }
+
+        val baseReport = AnalysisReport(
+            id = "rep-opt",
+            mode = AnalysisMode.AUDIO_ONLY,
+            scoreTitle = "",
+            audioFileName = "take.m4a",
+            analysisDurationMs = 100L,
+            alignmentConfidence = 0.5f,
+            overallPitchDriftCents = null,
+            averageBpm = null,
+            expectedBpm = null,
+            totalMeasures = 0,
+            issues = emptyList(),
+            measureDiagnostics = emptyList(),
+            alignmentCurve = emptyList(),
+            pageLayouts = emptyList()
+        )
+        assertThrows(IllegalArgumentException::class.java) { baseReport.copy(overallPitchDriftCents = Double.NaN) }
+        assertThrows(IllegalArgumentException::class.java) { baseReport.copy(overallPitchDriftCents = Double.NEGATIVE_INFINITY) }
+        assertThrows(IllegalArgumentException::class.java) { baseReport.copy(averageBpm = 0.0) }
+        assertThrows(IllegalArgumentException::class.java) { baseReport.copy(averageBpm = Double.NaN) }
+        assertThrows(IllegalArgumentException::class.java) { baseReport.copy(expectedBpm = -60.0) }
+    }
 }

@@ -3,6 +3,7 @@ package com.soundclinic.model
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MusicTheoryUtilTest {
@@ -58,5 +59,17 @@ class MusicTheoryUtilTest {
         assertNotEquals(nfd, expectedNfc)
         assertEquals(expectedNfc, MusicTheoryUtil.normalizeFileName(nfd))
         assertEquals(expectedNfc, MusicTheoryUtil.normalizeFileName(expectedNfc))
+    }
+
+    @Test
+    fun `extreme finite values avoid ratio overflow and reject non-representable frequencies`() {
+        assertTrue(MusicTheoryUtil.freqHzToMidi(Double.MAX_VALUE).isFinite())
+        assertTrue(MusicTheoryUtil.freqHzToMidi(Double.MIN_VALUE).isFinite())
+        assertTrue(MusicTheoryUtil.centsBetween(Double.MAX_VALUE, Double.MIN_VALUE).isFinite())
+        assertTrue(MusicTheoryUtil.centsBetween(Double.MIN_VALUE, Double.MAX_VALUE).isFinite())
+
+        assertThrows(IllegalArgumentException::class.java) { MusicTheoryUtil.midiToFreqHz(20_000.0) }
+        assertThrows(IllegalArgumentException::class.java) { MusicTheoryUtil.midiToFreqHz(-20_000.0) }
+        assertThrows(IllegalArgumentException::class.java) { MusicTheoryUtil.midiToFreqHz(Double.NaN) }
     }
 }

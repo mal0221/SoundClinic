@@ -44,11 +44,27 @@ data class ClinicIssue(
         require(audioEndSec.isFinite() && audioEndSec >= audioStartSec) {
             "ClinicIssue.audioEndSec ($audioEndSec) must be finite and >= audioStartSec ($audioStartSec)"
         }
+        deviationCents?.let {
+            require(it.isFinite()) { "ClinicIssue.deviationCents must be finite, was $it" }
+        }
+        deviationMs?.let {
+            require(it.isFinite()) { "ClinicIssue.deviationMs must be finite, was $it" }
+        }
+        localBpm?.let {
+            require(it.isFinite() && it > 0.0) { "ClinicIssue.localBpm must be finite and > 0.0, was $it" }
+        }
+        expectedBpm?.let {
+            require(it.isFinite() && it > 0.0) { "ClinicIssue.expectedBpm must be finite and > 0.0, was $it" }
+        }
+        require(expectedMidiPitches.all { it in 0..127 }) {
+            "ClinicIssue.expectedMidiPitches values must be in 0..127"
+        }
         if (observedMidiPitch != null) {
             require(observedMidiPitch in 0..127) {
                 "ClinicIssue.observedMidiPitch must be in 0..127, was $observedMidiPitch"
             }
         }
+        require(titleJa.isNotBlank()) { "ClinicIssue.titleJa must not be blank" }
     }
 
     override fun equals(other: Any?): Boolean {
@@ -59,15 +75,15 @@ data class ClinicIssue(
             type == other.type &&
             severity == other.severity &&
             measureNumber == other.measureNumber &&
-            beatInMeasure == other.beatInMeasure &&
-            scoreStartSec == other.scoreStartSec &&
-            scoreEndSec == other.scoreEndSec &&
-            audioStartSec == other.audioStartSec &&
-            audioEndSec == other.audioEndSec &&
-            deviationCents == other.deviationCents &&
-            deviationMs == other.deviationMs &&
-            localBpm == other.localBpm &&
-            expectedBpm == other.expectedBpm &&
+            doubleEquals(beatInMeasure, other.beatInMeasure) &&
+            doubleEquals(scoreStartSec, other.scoreStartSec) &&
+            doubleEquals(scoreEndSec, other.scoreEndSec) &&
+            doubleEquals(audioStartSec, other.audioStartSec) &&
+            doubleEquals(audioEndSec, other.audioEndSec) &&
+            nullableDoubleEquals(deviationCents, other.deviationCents) &&
+            nullableDoubleEquals(deviationMs, other.deviationMs) &&
+            nullableDoubleEquals(localBpm, other.localBpm) &&
+            nullableDoubleEquals(expectedBpm, other.expectedBpm) &&
             expectedMidiPitches.contentEquals(other.expectedMidiPitches) &&
             observedMidiPitch == other.observedMidiPitch &&
             attributedParts == other.attributedParts &&
@@ -194,6 +210,21 @@ data class AnalysisReport(
         }
         require(totalMeasures >= 0) {
             "AnalysisReport.totalMeasures must be >= 0, was $totalMeasures"
+        }
+        overallPitchDriftCents?.let {
+            require(it.isFinite()) {
+                "AnalysisReport.overallPitchDriftCents must be finite, was $it"
+            }
+        }
+        averageBpm?.let {
+            require(it.isFinite() && it > 0.0) {
+                "AnalysisReport.averageBpm must be finite and > 0.0, was $it"
+            }
+        }
+        expectedBpm?.let {
+            require(it.isFinite() && it > 0.0) {
+                "AnalysisReport.expectedBpm must be finite and > 0.0, was $it"
+            }
         }
     }
 }

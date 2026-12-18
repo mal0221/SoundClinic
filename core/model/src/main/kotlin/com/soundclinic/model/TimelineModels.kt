@@ -1,5 +1,13 @@
 package com.soundclinic.model
 
+internal fun doubleEquals(a: Double, b: Double): Boolean = a.compareTo(b) == 0
+
+internal fun nullableDoubleEquals(a: Double?, b: Double?): Boolean = when {
+    a == null && b == null -> true
+    a == null || b == null -> false
+    else -> a.compareTo(b) == 0
+}
+
 /**
  * Single frame of a score-derived reference chroma and active pitch timeline.
  */
@@ -24,14 +32,20 @@ data class ScoreTimelineFrame(
         require(chroma.size == 12) {
             "ScoreTimelineFrame.chroma must have length 12, was ${chroma.size}"
         }
+        require(chroma.all { it.isFinite() && it >= 0f }) {
+            "ScoreTimelineFrame.chroma values must be finite and >= 0f"
+        }
+        require(activeMidiPitches.all { it in 0..127 }) {
+            "ScoreTimelineFrame.activeMidiPitches values must be in 0..127"
+        }
     }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ScoreTimelineFrame) return false
-        return timeSec == other.timeSec &&
+        return doubleEquals(timeSec, other.timeSec) &&
             measureNumber == other.measureNumber &&
-            beatInMeasure == other.beatInMeasure &&
+            doubleEquals(beatInMeasure, other.beatInMeasure) &&
             chroma.contentEquals(other.chroma) &&
             activeMidiPitches.contentEquals(other.activeMidiPitches) &&
             isAllRest == other.isAllRest
@@ -72,15 +86,21 @@ data class ChordSlice(
         require(beatInMeasure.isFinite() && beatInMeasure >= 0.0) {
             "ChordSlice.beatInMeasure must be finite and >= 0.0, was $beatInMeasure"
         }
+        require(expectedPitches.all { it in 0..127 }) {
+            "ChordSlice.expectedPitches values must be in 0..127"
+        }
+        require(partByPitch.keys.all { it in 0..127 }) {
+            "ChordSlice.partByPitch keys must be in 0..127"
+        }
     }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ChordSlice) return false
-        return startSec == other.startSec &&
-            endSec == other.endSec &&
+        return doubleEquals(startSec, other.startSec) &&
+            doubleEquals(endSec, other.endSec) &&
             measureNumber == other.measureNumber &&
-            beatInMeasure == other.beatInMeasure &&
+            doubleEquals(beatInMeasure, other.beatInMeasure) &&
             expectedPitches.contentEquals(other.expectedPitches) &&
             partByPitch == other.partByPitch
     }
@@ -110,12 +130,20 @@ data class ScoreReferenceTimeline(
         require(hopSec.isFinite() && hopSec > 0.0) {
             "ScoreReferenceTimeline.hopSec must be finite and > 0.0, was $hopSec"
         }
+        require(onsetTimesSec.all { it.isFinite() && it >= 0.0 }) {
+            "ScoreReferenceTimeline.onsetTimesSec values must be finite and >= 0.0"
+        }
+        require(measureOnsetTimesSec.all { (measure, timeSec) ->
+            measure >= 1 && timeSec.isFinite() && timeSec >= 0.0
+        }) {
+            "ScoreReferenceTimeline.measureOnsetTimesSec entries must have measure >= 1 and finite time >= 0.0"
+        }
     }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ScoreReferenceTimeline) return false
-        return hopSec == other.hopSec &&
+        return doubleEquals(hopSec, other.hopSec) &&
             frames == other.frames &&
             chordSlices == other.chordSlices &&
             onsetTimesSec.contentEquals(other.onsetTimesSec) &&
@@ -134,6 +162,7 @@ data class ScoreReferenceTimeline(
 
 /**
  * Decoded mono floating-point PCM audio buffer.
+ * An empty [samples] array is allowed for silent or zero-length edge cases.
  */
 data class AudioBuffer(
     val samples: FloatArray,
@@ -142,6 +171,9 @@ data class AudioBuffer(
 ) {
     init {
         require(sampleRate > 0) { "AudioBuffer.sampleRate must be > 0, was $sampleRate" }
+        require(samples.all { it.isFinite() }) {
+            "AudioBuffer.samples must contain only finite values"
+        }
     }
 
     /** Total audio duration in seconds. */

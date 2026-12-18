@@ -19,7 +19,11 @@ object MusicTheoryUtil {
      */
     fun midiToFreqHz(midi: Double): Double {
         require(midi.isFinite()) { "midi must be finite, was $midi" }
-        return A4_FREQ_HZ * 2.0.pow((midi - A4_MIDI) / 12.0)
+        val freq = A4_FREQ_HZ * 2.0.pow((midi - A4_MIDI) / 12.0)
+        require(freq.isFinite() && freq > 0.0) {
+            "midi ($midi) is out of representable frequency range (computed $freq)"
+        }
+        return freq
     }
 
     /**
@@ -29,7 +33,7 @@ object MusicTheoryUtil {
         require(freqHz.isFinite() && freqHz > 0.0) {
             "freqHz must be finite and > 0.0, was $freqHz"
         }
-        return A4_MIDI + 12.0 * log2(freqHz / A4_FREQ_HZ)
+        return A4_MIDI + 12.0 * (log2(freqHz) - log2(A4_FREQ_HZ))
     }
 
     /**
@@ -53,7 +57,7 @@ object MusicTheoryUtil {
         require(targetFreqHz.isFinite() && targetFreqHz > 0.0) {
             "targetFreqHz must be finite and > 0.0, was $targetFreqHz"
         }
-        return 1200.0 * log2(freqHz / targetFreqHz)
+        return 1200.0 * (log2(freqHz) - log2(targetFreqHz))
     }
 
     /**
