@@ -307,6 +307,127 @@ class AnalysisCoordinatorTest {
         assertEquals(6.5, measureWindow.scoreEndSec, 1e-6)
     }
 
+    @Test
+    fun computePlaybackWindow_handlesZeroDurationAndMalformedInputsSafely() {
+        val emptyScore = ScoreDocument(
+            title = "Empty",
+            format = ScoreFormat.MUSIC_XML,
+            parts = emptyList(),
+            measures = emptyList(),
+            notes = emptyList(),
+            totalDurationSec = 0.0
+        )
+        val report = AnalysisReport(
+            id = "rep-zero",
+            mode = AnalysisMode.SCORE_GUIDED,
+            scoreTitle = "Empty",
+            audioFileName = "empty.wav",
+            analysisDurationMs = 1L,
+            alignmentConfidence = 0f,
+            overallPitchDriftCents = null,
+            averageBpm = null,
+            expectedBpm = null,
+            totalMeasures = 0,
+            issues = emptyList(),
+            measureDiagnostics = emptyList(),
+            alignmentCurve = emptyList(),
+            pageLayouts = emptyList()
+        )
+        val dummyIssue = ClinicIssue(
+            id = "zero-issue",
+            category = IssueCategory.HARMONY,
+            type = IssueType.HARMONY_FLAT,
+            severity = IssueSeverity.WARNING,
+            measureNumber = 1,
+            beatInMeasure = 0.0,
+            scoreStartSec = 1.0,
+            scoreEndSec = 2.0,
+            audioStartSec = 1.0,
+            audioEndSec = 2.0,
+            titleJa = "音程低下",
+            detailJa = "",
+            adviceJa = ""
+        )
+
+        // Explicit audioDurationSec == 0.0 and 0-duration score must clamp strictly to 0.0..0.0.
+        val zeroWindow = coordinator.computePlaybackWindow(
+            issue = dummyIssue,
+            measureNumber = 1,
+            report = report,
+            score = emptyScore,
+            audioDurationSec = 0.0
+        )
+        assertEquals(0.0, zeroWindow.audioStartSec, 1e-9)
+        assertEquals(0.0, zeroWindow.audioEndSec, 1e-9)
+        assertEquals(0.0, zeroWindow.scoreStartSec, 1e-9)
+        assertEquals(0.0, zeroWindow.scoreEndSec, 1e-9)
+
+        // Inverted bounds (start > end) and NaN bounds in padAndClampRange must normalize safely.
+        val inverted = coordinator.padAndClampRange(rawStartSec = 5.0, rawEndSec = 3.0, maxDurationSec = 10.0)
+        assertEquals(2.6, inverted.first, 1e-6)
+        assertEquals(5.5, inverted.second, 1e-6)
+
+        val nanRange = coordinator.padAndClampRange(rawStartSec = Double.NaN, rawEndSec = Double.POSITIVE_INFINITY, maxDurationSec = 10.0)
+        assertEquals(0.0, nanRange.first, 1e-6)
+        assertTrue(nanRange.second > 0.0 && nanRange.second <= 10.0)
+
+        val zeroMax = coordinator.padAndClampRange(rawStartSec = 1.0, rawEndSec = 2.0, maxDurationSec = 0.0)
+        assertEquals(0.0, zeroMax.first, 1e-9)
+        assertEquals(0.0, zeroMax.second, 1e-9)
+    }
+
+    @Test
+    fun sanitizeProgress_handlesNanAndInfinityWithoutViolatingInvariants() {
+        val p1 = coordinator.sanitizeProgress(
+            stage = AnalysisStage.FEATURE_EXTRACTION,
+            stageProgress = Float.NaN,
+            overallProgress = Float.NaN,
+            minOverall = 0.35f,
+            messageJa = "特徴抽出中"
+        )
+        assertEquals(0.0f, p1.stageProgress, 1e-6f)
+        assertEquals(0.35f, p1.overallProgress, 1e-6f)
+
+        val p2 = coordinator.sanitizeProgress(
+            stage = AnalysisStage.DIAGNOSIS,
+            stageProgress = Float.POSITIVE_INFINITY,
+            overallProgress = Float.NEGATIVE_INFINITY,
+            minOverall = 0.80f,
+            messageJa = "診断中"
+        )
+        assertEquals(0.0f, p2.stageProgress, 1e-6f)
+        assertEquals(0.80f, p2.overallProgress, 1e-6f)
+    }
+
+    @Test
+    fun emptyScoreAndSilentAudio_completesGracefullyWithWarningsAndZeroIssues() = runBlocking {
+        val emptyScore = ScoreDocument(
+            title = "Empty Score",
+            format = ScoreFormat.MUSIC_XML,
+            parts = emptyList(),
+            measures = emptyList(),
+            notes = emptyList(),
+            totalDurationSec = 0.0
+        )
+        val silentAudio = AudioBuffer(
+            samples = FloatArray(16_000), // 1.0s digital silence
+            sampleRate = 16_000,
+            sourceFileName = "silence.wav"
+        )
+
+        val progressEvents = ArrayList<AnalysisProgress>()
+        val outcome = coordinator.execute(
+            scoreDocument = emptyScore,
+            decodeAudio = { silentAudio },
+            onProgress = { progressEvents.add(it) }
+        )
+
+        assertEquals(AnalysisMode.SCORE_GUIDED, outcome.report.mode)
+        assertTrue("Expected empty issues for silent audio", outcome.report.issues.isEmpty())
+        assertTrue("Expected warning explaining silent/empty input", outcome.report.warnings.isNotEmpty())
+        assertEquals(1.0f, progressEvents.last().overallProgress, 1e-4f)
+    }
+
     // -------------------------------------------------------------------------
     // Synthetic Test Fixtures
     // -------------------------------------------------------------------------

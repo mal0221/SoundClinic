@@ -111,17 +111,15 @@ class AnalysisCoordinator(
             messageJa: String
         ) {
             activeJob?.ensureActive()
-            val clampedStage = stageProgress.coerceIn(0f, 1f)
-            val clampedOverall = overallProgress.coerceIn(lastOverall, 1f)
-            lastOverall = clampedOverall
-            onProgress(
-                AnalysisProgress(
-                    stage = stage,
-                    stageProgress = clampedStage,
-                    overallProgress = clampedOverall,
-                    messageJa = messageJa
-                )
+            val sanitized = sanitizeProgress(
+                stage = stage,
+                stageProgress = stageProgress,
+                overallProgress = overallProgress,
+                minOverall = lastOverall,
+                messageJa = messageJa
             )
+            lastOverall = sanitized.overallProgress
+            onProgress(sanitized)
         }
 
         try {
@@ -230,8 +228,12 @@ class AnalysisCoordinator(
 
             // Stages 3-5: FEATURE_EXTRACTION / TIME_ALIGNMENT / DIAGNOSIS (0.30 -> 1.00)
             val mappedAnalyzerProgress: (AnalysisProgress) -> Unit = { progress ->
-                val remappedOverall = STAGE_DECODE_END +
-                    progress.overallProgress.coerceIn(0f, 1f) * (1.0f - STAGE_DECODE_END)
+                val rawOverall = if (progress.overallProgress.isFinite()) {
+                    progress.overallProgress.coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val remappedOverall = STAGE_DECODE_END + rawOverall * (1.0f - STAGE_DECODE_END)
                 emitProgress(
                     stage = progress.stage,
                     stageProgress = progress.stageProgress,
@@ -349,12 +351,65 @@ class AnalysisCoordinator(
         )
     }
 
+    internal fun sanitizeProgress(
+        stage: AnalysisStage,
+        stageProgress: Float,
+        overallProgress: Float,
+        minOverall: Float,
+        messageJa: String
+    ): AnalysisProgress {
+        val safeFloor = if (minOverall.isFinite()) minOverall.coerceIn(0f, 1f) else 0f
+        val safeStage = if (stageProgress.isFinite()) stageProgress.coerceIn(0f, 1f) else 0f
+        val safeOverall = if (overallProgress.isFinite()) {
+            overallProgress.coerceIn(safeFloor, 1f)
+        } else {
+            safeFloor
+        }
+        return AnalysisProgress(
+            stage = stage,
+            stageProgress = safeStage,
+            overallProgress = safeOverall,
+            messageJa = messageJa
+        )
+    }
+
+    internal fun padAndClampRange(
+        rawStartSec: Double,
+        rawEndSec: Double,
+        maxDurationSec: Double
+    ): Pair<Double, Double> {
+        if (!maxDurationSec.isFinite() || maxDurationSec <= 0.0) {
+            return 0.0 to 0.0
+        }
+
+        val finiteStart = if (rawStartSec.isFinite()) rawStartSec.coerceAtLeast(0.0) else 0.0
+        val finiteEnd = if (rawEndSec.isFinite()) rawEndSec.coerceAtLeast(0.0) else finiteStart
+        val safeRawStart = minOf(finiteStart, finiteEnd)
+        val safeRawEnd = maxOf(finiteStart, finiteEnd)
+
+        val paddedStart = (safeRawStart - LEAD_IN_SEC).coerceAtLeast(0.0)
+        val paddedEnd = safeRawEnd + TAIL_SEC
+
+        val clampedEnd = paddedEnd.coerceIn(0.0, maxDurationSec)
+        val clampedStart = paddedStart.coerceIn(0.0, clampedEnd)
+
+        if (clampedEnd > clampedStart) {
+            return clampedStart to clampedEnd
+        }
+
+        // Guarantee a positive non-empty window when duration > 0.
+        val minSpan = minOf(MIN_WINDOW_SPAN_SEC, maxDurationSec)
+        val expandedStart = (clampedEnd - minSpan).coerceAtLeast(0.0)
+        val expandedEnd = (expandedStart + minSpan).coerceAtMost(maxDurationSec)
+        return expandedStart to expandedEnd
+    }
+
     private fun resolveMaxAudioDuration(
         report: AnalysisReport,
         score: ScoreDocument?,
         explicitAudioDurationSec: Double?
     ): Double {
-        if (explicitAudioDurationSec != null && explicitAudioDurationSec.isFinite() && explicitAudioDurationSec > 0.0) {
+        if (explicitAudioDurationSec != null && explicitAudioDurationSec.isFinite() && explicitAudioDurationSec >= 0.0) {
             return explicitAudioDurationSec
         }
         val fromCurve = report.alignmentCurve.maxOfOrNull { it.audioSec } ?: 0.0
@@ -368,8 +423,9 @@ class AnalysisCoordinator(
         score: ScoreDocument?,
         fallbackAudioDurationSec: Double
     ): Double {
-        val explicitScore = score?.totalDurationSec?.takeIf { it.isFinite() && it > 0.0 }
-        if (explicitScore != null) return explicitScore
+        if (score != null && score.totalDurationSec.isFinite() && score.totalDurationSec >= 0.0) {
+            return score.totalDurationSec
+        }
         val fromCurve = report.alignmentCurve.maxOfOrNull { it.scoreSec } ?: 0.0
         val fromIssues = report.issues.maxOfOrNull { it.scoreEndSec } ?: 0.0
         return max(max(fromCurve, fromIssues), fallbackAudioDurationSec).coerceAtLeast(0.0)
@@ -381,12 +437,14 @@ class AnalysisCoordinator(
         measureNumber: Int,
         alignmentCurve: List<BeatAlignmentPoint>
     ): Pair<Double, Double> {
+        val loScore = minOf(scoreStartSec, scoreEndSec).coerceAtLeast(0.0)
+        val hiScore = maxOf(scoreStartSec, scoreEndSec).coerceAtLeast(loScore)
         if (alignmentCurve.isEmpty()) {
-            return scoreStartSec to scoreEndSec
+            return loScore to hiScore
         }
         val sorted = alignmentCurve.sortedBy { it.scoreSec }
-        val mappedStart = interpolateAudioTime(sorted, scoreStartSec)
-        val mappedEnd = interpolateAudioTime(sorted, scoreEndSec)
+        val mappedStart = interpolateAudioTime(sorted, loScore)
+        val mappedEnd = interpolateAudioTime(sorted, hiScore)
         if (mappedEnd > mappedStart + 0.02) {
             return mappedStart to mappedEnd
         }
@@ -395,11 +453,11 @@ class AnalysisCoordinator(
         if (measurePoints.isNotEmpty()) {
             val minAudio = measurePoints.minOf { it.audioSec }
             val maxAudio = measurePoints.maxOf { it.audioSec }
-            val span = max(maxAudio - minAudio, scoreEndSec - scoreStartSec)
+            val span = max(maxAudio - minAudio, hiScore - loScore)
             return minAudio to (minAudio + span)
         }
 
-        val fallbackSpan = (scoreEndSec - scoreStartSec).coerceAtLeast(MIN_CORE_SPAN_SEC)
+        val fallbackSpan = (hiScore - loScore).coerceAtLeast(MIN_CORE_SPAN_SEC)
         return mappedStart to (mappedStart + fallbackSpan)
     }
 
@@ -433,6 +491,8 @@ class AnalysisCoordinator(
         report: AnalysisReport,
         maxAudioDur: Double
     ): Pair<Double, Double> {
+        if (maxAudioDur <= 0.0) return 0.0 to 0.0
+
         val matchingIssues = report.issues.filter { it.measureNumber == measureNumber }
         if (matchingIssues.isNotEmpty()) {
             val start = matchingIssues.minOf { it.audioStartSec }
@@ -444,7 +504,7 @@ class AnalysisCoordinator(
         if (matchingPoints.isNotEmpty()) {
             val start = matchingPoints.minOf { it.audioSec }
             val end = matchingPoints.maxOf { it.audioSec }
-            val measureSpan = if (report.totalMeasures > 0 && maxAudioDur > 0.0) {
+            val measureSpan = if (report.totalMeasures > 0) {
                 maxAudioDur / report.totalMeasures.toDouble()
             } else {
                 DEFAULT_MEASURE_FALLBACK_SEC
@@ -452,7 +512,7 @@ class AnalysisCoordinator(
             return start to max(end, start + measureSpan)
         }
 
-        if (report.totalMeasures > 0 && maxAudioDur > 0.0) {
+        if (report.totalMeasures > 0) {
             val clampedMeasure = measureNumber.coerceIn(1, report.totalMeasures)
             val measureSpan = maxAudioDur / report.totalMeasures.toDouble()
             val start = (clampedMeasure - 1) * measureSpan
@@ -460,35 +520,6 @@ class AnalysisCoordinator(
         }
 
         return 0.0 to minOf(DEFAULT_PREVIEW_SEC, maxAudioDur)
-    }
-
-    private fun padAndClampRange(
-        rawStartSec: Double,
-        rawEndSec: Double,
-        maxDurationSec: Double
-    ): Pair<Double, Double> {
-        val safeRawStart = if (rawStartSec.isFinite()) rawStartSec.coerceAtLeast(0.0) else 0.0
-        val safeRawEnd = if (rawEndSec.isFinite()) max(rawEndSec, safeRawStart) else safeRawStart
-
-        val paddedStart = (safeRawStart - LEAD_IN_SEC).coerceAtLeast(0.0)
-        val paddedEnd = safeRawEnd + TAIL_SEC
-
-        if (maxDurationSec <= 0.0) {
-            return paddedStart to paddedEnd
-        }
-
-        val clampedEnd = paddedEnd.coerceIn(0.0, maxDurationSec)
-        val clampedStart = paddedStart.coerceIn(0.0, clampedEnd)
-
-        if (clampedEnd > clampedStart) {
-            return clampedStart to clampedEnd
-        }
-
-        // Guarantee a positive non-empty window when duration > 0.
-        val minSpan = minOf(MIN_WINDOW_SPAN_SEC, maxDurationSec)
-        val expandedStart = (clampedEnd - minSpan).coerceAtLeast(0.0)
-        val expandedEnd = (expandedStart + minSpan).coerceAtMost(maxDurationSec)
-        return expandedStart to expandedEnd
     }
 
     companion object {

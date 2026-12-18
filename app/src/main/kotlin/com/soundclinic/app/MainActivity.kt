@@ -1,7 +1,10 @@
 package com.soundclinic.app
 
 import android.Manifest
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,7 +22,7 @@ import java.io.File
 
 /**
  * Single-activity Jetpack Compose host for SoundClinic wiring SAF document pickers,
- * runtime `RECORD_AUDIO` permission handling, optional deterministic E2E launch extras,
+ * runtime `RECORD_AUDIO` permission handling, debug-only E2E launch extras,
  * and [ClinicViewModel] unidirectional state flow.
  */
 class MainActivity : ComponentActivity() {
@@ -30,6 +33,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            takePersistableReadPermissionSafely(uri)
             viewModel.importScoreUri(uri)
         }
     }
@@ -38,6 +42,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            takePersistableReadPermissionSafely(uri)
             viewModel.importPdfUri(uri)
         }
     }
@@ -46,6 +51,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            takePersistableReadPermissionSafely(uri)
             viewModel.importAudioUri(uri)
         }
     }
@@ -62,7 +68,7 @@ class MainActivity : ComponentActivity() {
 
         syncRecordPermissionState()
 
-        if (savedInstanceState == null) {
+        if (savedInstanceState == null && isAppDebuggable()) {
             handleLaunchExtras()
         }
 
@@ -104,6 +110,18 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         syncRecordPermissionState()
         viewModel.refreshSampleAvailability()
+    }
+
+    private fun isAppDebuggable(): Boolean =
+        (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    private fun takePersistableReadPermissionSafely(uri: Uri) {
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
     }
 
     private fun hasRecordAudioPermission(): Boolean =

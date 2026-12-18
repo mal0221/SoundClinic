@@ -3,6 +3,7 @@ package com.soundclinic.app.viewmodel
 import android.app.Application
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.soundclinic.app.audio.AbAudioPlayer
@@ -33,15 +34,22 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -53,8 +61,10 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
 
     private val appContext = application.applicationContext
     private val audioDecoder = UniversalAudioDecoder()
-    private val recorder = InAppAudioRecorder(externalScope = viewModelScope)
-    private val player = AbAudioPlayer(externalScope = viewModelScope)
+
+    // Dedicated background IO/Default scopes prevent blocking audio read/write loops on Main.
+    private val recorder = InAppAudioRecorder()
+    private val player = AbAudioPlayer()
     private val pdfRepository = PdfBitmapRepository()
     private val analysisCoordinator = AnalysisCoordinator()
 
@@ -65,11 +75,32 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     val isSampleAvailable: Boolean
         get() = _uiState.value.hasSampleAssets
 
+    private val pdfOpMutex = Mutex()
+    private val recorderMutex = Mutex()
+    private val isRecorderTransitioning = AtomicBoolean(false)
+    private val isFinalizingRecording = AtomicBoolean(false)
+
+    private val analysisRunId = AtomicLong(0L)
+    private val playbackSessionId = AtomicLong(0L)
+    private val scoreGeneration = AtomicLong(0L)
+    private val audioGeneration = AtomicLong(0L)
+
+    @Volatile
     private var activeAudioSource: AudioSourceRef? = null
+
+    @Volatile
+    private var preDecodedAudio: Pair<AudioSourceRef, AudioBuffer>? = null
+
+    @Volatile
     private var lastAnalyzedAudio16k: AudioBuffer? = null
+
+    @Volatile
     private var activePlaybackWindow: PlaybackWindow? = null
 
-    private var importJob: Job? = null
+    private var scoreImportJob: Job? = null
+    private var audioImportJob: Job? = null
+    private var sampleLoadJob: Job? = null
+    private var sampleRefreshJob: Job? = null
     private var analysisJob: Job? = null
     private var pdfRenderJob: Job? = null
     private var playbackPrepJob: Job? = null
@@ -120,35 +151,48 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     // -------------------------------------------------------------------------
 
     fun importScoreUri(uri: Uri) {
-        viewModelScope.launch {
-            importScoreUriInternal(uri)
+        if (isAnalysisRunning()) return
+        val gen = scoreGeneration.incrementAndGet()
+        scoreImportJob?.cancel()
+        scoreImportJob = viewModelScope.launch {
+            importScoreUriInternal(uri, gen)
         }
     }
 
     fun importPdfUri(uri: Uri) {
-        viewModelScope.launch {
-            importPdfUriInternal(uri)
+        if (isAnalysisRunning()) return
+        val gen = scoreGeneration.incrementAndGet()
+        scoreImportJob?.cancel()
+        scoreImportJob = viewModelScope.launch {
+            importPdfUriInternal(uri, gen)
         }
     }
 
     fun importScoreFile(file: File) {
-        viewModelScope.launch {
-            importScoreFileInternal(file)
+        if (isAnalysisRunning()) return
+        val gen = scoreGeneration.incrementAndGet()
+        scoreImportJob?.cancel()
+        scoreImportJob = viewModelScope.launch {
+            importScoreFileInternal(file, gen)
         }
     }
 
     fun importPdfFile(file: File) {
-        viewModelScope.launch {
-            importPdfFileInternal(file)
+        if (isAnalysisRunning()) return
+        val gen = scoreGeneration.incrementAndGet()
+        scoreImportJob?.cancel()
+        scoreImportJob = viewModelScope.launch {
+            importPdfFileInternal(file, gen)
         }
     }
 
     fun clearScore() {
+        if (isAnalysisRunning()) return
+        val gen = scoreGeneration.incrementAndGet()
+        scoreImportJob?.cancel()
+        scoreImportJob = null
         pdfRenderJob?.cancel()
         pdfRenderJob = null
-        viewModelScope.launch {
-            pdfRepository.close()
-        }
         _uiState.update {
             it.copy(
                 scoreDocument = null,
@@ -159,66 +203,83 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 errorMessageJa = null
             )
         }
+        viewModelScope.launch {
+            pdfOpMutex.withLock {
+                if (gen == scoreGeneration.get()) {
+                    pdfRepository.close()
+                }
+            }
+        }
     }
 
-    private suspend fun importScoreUriInternal(uri: Uri) {
+    private suspend fun importScoreUriInternal(uri: Uri, expectedGen: Long): String? {
         val displayName = withContext(Dispatchers.IO) {
             audioDecoder.resolveDisplayName(appContext, uri)
         }
+        if (expectedGen != scoreGeneration.get()) return null
+
         val format = AudioFormatRegistry.detectScoreFormat(displayName)
         if (format == ScoreFormat.PDF) {
-            importPdfUriInternal(uri)
-            return
+            return importPdfUriInternal(uri, expectedGen)
         }
         if (format == null) {
-            showError("未対応の楽譜形式です（対応形式: .mxl / .xml / .musicxml / .mscz / .mscx / .mid / .midi / .pdf）")
-            return
+            val msg = "未対応の楽譜形式です（対応形式: .mxl / .xml / .musicxml / .mscz / .mscx / .mid / .midi / .pdf）"
+            showError(msg)
+            return msg
         }
 
-        try {
+        return try {
             val scoreDoc = withContext(Dispatchers.IO) {
                 val bytes = appContext.contentResolver.openInputStream(uri)?.use { stream ->
                     readBoundedBytes(stream, MAX_SCORE_BYTES)
                 } ?: throw IllegalArgumentException("楽譜ファイルを開けませんでした")
                 ScoreParser.parseAuto(bytes, displayName)
             }
+            if (expectedGen != scoreGeneration.get()) return null
             applyParsedScore(scoreDoc, displayName, format)
+            null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            showError("楽譜の読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}")
+            val msg = "楽譜の読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}"
+            if (expectedGen == scoreGeneration.get()) showError(msg)
+            msg
         }
     }
 
-    private suspend fun importScoreFileInternal(file: File) {
+    private suspend fun importScoreFileInternal(file: File, expectedGen: Long): String? {
         if (!file.exists() || !file.isFile) {
-            showError("楽譜ファイルが見つかりません: ${file.name}")
-            return
+            val msg = "楽譜ファイルが見つかりません: ${file.name}"
+            if (expectedGen == scoreGeneration.get()) showError(msg)
+            return msg
         }
         val displayName = MusicTheoryUtil.normalizeFileName(file.name)
         val format = AudioFormatRegistry.detectScoreFormat(displayName)
         if (format == ScoreFormat.PDF) {
-            importPdfFileInternal(file)
-            return
+            return importPdfFileInternal(file, expectedGen)
         }
         if (format == null) {
-            showError("未対応の楽譜形式です: $displayName")
-            return
-        }
-        if (file.length() > MAX_SCORE_BYTES) {
-            showError("楽譜ファイルサイズが上限（50MB）を超えています。")
-            return
+            val msg = "未対応の楽譜形式です: $displayName"
+            if (expectedGen == scoreGeneration.get()) showError(msg)
+            return msg
         }
 
-        try {
+        return try {
             val scoreDoc = withContext(Dispatchers.IO) {
-                ScoreParser.parseAuto(file.readBytes(), displayName)
+                val bytes = file.inputStream().use { stream ->
+                    readBoundedBytes(stream, MAX_SCORE_BYTES)
+                }
+                ScoreParser.parseAuto(bytes, displayName)
             }
+            if (expectedGen != scoreGeneration.get()) return null
             applyParsedScore(scoreDoc, displayName, format)
+            null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            showError("楽譜の読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}")
+            val msg = "楽譜の読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}"
+            if (expectedGen == scoreGeneration.get()) showError(msg)
+            msg
         }
     }
 
@@ -246,40 +307,60 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun importPdfUriInternal(uri: Uri) {
-        try {
+    private suspend fun importPdfUriInternal(uri: Uri, expectedGen: Long): String? {
+        return try {
             val displayName = withContext(Dispatchers.IO) {
                 audioDecoder.resolveDisplayName(appContext, uri)
             }
-            val pageCount = pdfRepository.open(appContext, uri)
+            val pageCount = pdfOpMutex.withLock {
+                if (expectedGen != scoreGeneration.get()) return@withLock -1
+                pdfRenderJob?.cancel()
+                pdfRenderJob = null
+                pdfRepository.open(appContext, uri)
+            }
+            if (pageCount < 0 || expectedGen != scoreGeneration.get()) return null
             applyOpenedPdf(displayName, pageCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            showError("PDFの読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}")
+            val msg = "PDFの読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}"
+            if (expectedGen == scoreGeneration.get()) showError(msg)
+            msg
         }
     }
 
-    private suspend fun importPdfFileInternal(file: File) {
+    private suspend fun importPdfFileInternal(file: File, expectedGen: Long): String? {
         if (!file.exists() || !file.isFile) {
-            showError("PDFファイルが見つかりません: ${file.name}")
-            return
+            val msg = "PDFファイルが見つかりません: ${file.name}"
+            if (expectedGen == scoreGeneration.get()) showError(msg)
+            return msg
         }
-        try {
+        return try {
             val displayName = MusicTheoryUtil.normalizeFileName(file.name)
-            val pageCount = pdfRepository.openFile(file)
+            val pageCount = pdfOpMutex.withLock {
+                if (expectedGen != scoreGeneration.get()) return@withLock -1
+                pdfRenderJob?.cancel()
+                pdfRenderJob = null
+                pdfRepository.openFile(file)
+            }
+            if (pageCount < 0 || expectedGen != scoreGeneration.get()) return null
             applyOpenedPdf(displayName, pageCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            showError("PDFの読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}")
+            val msg = "PDFの読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}"
+            if (expectedGen == scoreGeneration.get()) showError(msg)
+            msg
         }
     }
 
-    private fun applyOpenedPdf(displayName: String, pageCount: Int) {
+    private fun applyOpenedPdf(displayName: String, pageCount: Int): String? {
+        pdfRenderJob?.cancel()
+        pdfRenderJob = null
         if (pageCount <= 0) {
-            showError("PDFに有効なページが含まれていません。")
-            return
+            val msg = "PDFに有効なページが含まれていません。"
+            showError(msg)
+            return msg
         }
         _uiState.update { current ->
             val updatedSummary = current.scoreSummary?.copy(hasPdf = true)
@@ -303,6 +384,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.screen == AppScreen.FEEDBACK) {
             selectPdfPage(0)
         }
+        return null
     }
 
     // -------------------------------------------------------------------------
@@ -310,21 +392,31 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     // -------------------------------------------------------------------------
 
     fun importAudioUri(uri: Uri) {
-        viewModelScope.launch {
-            importAudioUriInternal(uri)
+        if (isAnalysisRunning()) return
+        val gen = audioGeneration.incrementAndGet()
+        audioImportJob?.cancel()
+        audioImportJob = viewModelScope.launch {
+            importAudioUriInternal(uri, gen)
         }
     }
 
     fun importAudioFile(file: File) {
-        viewModelScope.launch {
-            importAudioFileInternal(file)
+        if (isAnalysisRunning()) return
+        val gen = audioGeneration.incrementAndGet()
+        audioImportJob?.cancel()
+        audioImportJob = viewModelScope.launch {
+            importAudioFileInternal(file, isRecordedInApp = false, expectedGen = gen)
         }
     }
 
     fun clearAudio() {
-        player.stop()
-        activePlaybackWindow = null
+        if (isAnalysisRunning()) return
+        audioGeneration.incrementAndGet()
+        audioImportJob?.cancel()
+        audioImportJob = null
+        stopAndResetPlayback()
         activeAudioSource = null
+        preDecodedAudio = null
         lastAnalyzedAudio16k = null
         _uiState.update {
             it.copy(
@@ -334,20 +426,40 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun importAudioUriInternal(uri: Uri) {
+    private suspend fun importAudioUriInternal(uri: Uri, expectedGen: Long): String? {
         val displayName = withContext(Dispatchers.IO) {
             audioDecoder.resolveDisplayName(appContext, uri)
         }
-        if (!AudioFormatRegistry.isSupportedAudioFile(displayName)) {
-            showError("未対応の音声形式です: $displayName（対応: .m4a / .wav / .mp3 / .flac / .ogg 等）")
-            return
+        if (expectedGen != audioGeneration.get()) return null
+
+        val hasSupportedExt = AudioFormatRegistry.isSupportedAudioFile(displayName)
+        val hasSupportedMime = if (!hasSupportedExt) {
+            val mime = runCatching { appContext.contentResolver.getType(uri) }.getOrNull()
+            isSupportedAudioMime(mime)
+        } else {
+            true
+        }
+        if (!hasSupportedExt && !hasSupportedMime) {
+            val msg = "未対応の音声形式です: $displayName（対応: .m4a / .wav / .mp3 / .flac / .ogg 等）"
+            showError(msg)
+            return msg
         }
 
-        try {
+        return try {
+            val sourceRef = AudioSourceRef.UriSource(uri, displayName)
+            var fallbackDecoded: AudioBuffer? = null
             val durationSec = withContext(Dispatchers.IO) {
-                probeUriDurationSec(uri) ?: audioDecoder.decode(appContext, uri).durationSec
+                probeUriDurationSec(uri) ?: run {
+                    val decoded = audioDecoder.decode(appContext, uri)
+                    fallbackDecoded = decoded
+                    decoded.durationSec
+                }
             }
-            activeAudioSource = AudioSourceRef.UriSource(uri, displayName)
+            if (expectedGen != audioGeneration.get()) return null
+
+            stopAndResetPlayback()
+            activeAudioSource = sourceRef
+            preDecodedAudio = fallbackDecoded?.let { sourceRef to it }
             lastAnalyzedAudio16k = null
             _uiState.update {
                 it.copy(
@@ -359,44 +471,67 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     errorMessageJa = null
                 )
             }
+            null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            showError("音声ファイルの読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}")
+            val msg = "音声ファイルの読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}"
+            if (expectedGen == audioGeneration.get()) showError(msg)
+            msg
         }
     }
 
-    private suspend fun importAudioFileInternal(file: File, isRecordedInApp: Boolean = false) {
+    private suspend fun importAudioFileInternal(
+        file: File,
+        isRecordedInApp: Boolean,
+        expectedGen: Long,
+        clearExistingError: Boolean = true
+    ): String? {
         if (!file.exists() || !file.isFile) {
-            showError("音声ファイルが見つかりません: ${file.name}")
-            return
+            val msg = "音声ファイルが見つかりません: ${file.name}"
+            if (expectedGen == audioGeneration.get()) showError(msg)
+            return msg
         }
         val displayName = MusicTheoryUtil.normalizeFileName(file.name)
         if (!AudioFormatRegistry.isSupportedAudioFile(displayName)) {
-            showError("未対応の音声形式です: $displayName")
-            return
+            val msg = "未対応の音声形式です: $displayName"
+            if (expectedGen == audioGeneration.get()) showError(msg)
+            return msg
         }
 
-        try {
+        return try {
+            val sourceRef = AudioSourceRef.FileSource(file, displayName)
+            var fallbackDecoded: AudioBuffer? = null
             val durationSec = withContext(Dispatchers.IO) {
-                probeFileDurationSec(file) ?: audioDecoder.decodeFile(file).durationSec
+                probeFileDurationSec(file) ?: run {
+                    val decoded = audioDecoder.decodeFile(file)
+                    fallbackDecoded = decoded
+                    decoded.durationSec
+                }
             }
-            activeAudioSource = AudioSourceRef.FileSource(file, displayName)
+            if (expectedGen != audioGeneration.get()) return null
+
+            stopAndResetPlayback()
+            activeAudioSource = sourceRef
+            preDecodedAudio = fallbackDecoded?.let { sourceRef to it }
             lastAnalyzedAudio16k = null
-            _uiState.update {
-                it.copy(
+            _uiState.update { current ->
+                current.copy(
                     audioSummary = AudioSourceSummary(
                         fileName = displayName,
                         durationSec = durationSec,
                         isRecordedInApp = isRecordedInApp
                     ),
-                    errorMessageJa = null
+                    errorMessageJa = if (clearExistingError) null else current.errorMessageJa
                 )
             }
+            null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            showError("音声ファイルの読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}")
+            val msg = "音声ファイルの読み込みに失敗しました: ${e.message ?: e.javaClass.simpleName}"
+            if (expectedGen == audioGeneration.get()) showError(msg)
+            msg
         }
     }
 
@@ -426,45 +561,74 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startRecording() {
-        if (_uiState.value.recorder.isRecording) return
+        if (isAnalysisRunning()) return
+        if (_uiState.value.recorder.isRecording || isRecorderTransitioning.get()) return
         if (!_uiState.value.recorder.hasPermission) {
             showError("録音を開始するにはマイク権限が必要です。")
             return
         }
-        player.stop()
+        stopAndResetPlayback()
         val outputDir = File(appContext.cacheDir, RECORDINGS_SUBDIR)
         viewModelScope.launch {
-            _uiState.update { it.copy(errorMessageJa = null) }
-            recorder.start(outputDir)
+            recorderMutex.withLock {
+                if (recorder.state.value.isRecording) return@withLock
+                isRecorderTransitioning.set(true)
+                try {
+                    _uiState.update { it.copy(errorMessageJa = null) }
+                    recorder.start(outputDir)
+                } finally {
+                    isRecorderTransitioning.set(false)
+                }
+            }
         }
     }
 
     fun stopRecording() {
-        if (!_uiState.value.recorder.isRecording) return
+        if (!recorder.state.value.isRecording && !_uiState.value.recorder.isRecording) return
         viewModelScope.launch {
-            val elapsedSecHint = _uiState.value.recorder.elapsedMs / 1000.0
-            val recordedFile = recorder.stop()
-            if (recordedFile != null && recordedFile.exists() && recordedFile.length() > 0L) {
-                val displayName = MusicTheoryUtil.normalizeFileName(recordedFile.name)
-                val durationSec = withContext(Dispatchers.IO) {
-                    probeFileDurationSec(recordedFile)
-                        ?: elapsedSecHint.takeIf { it > 0.0 }
-                        ?: 0.0
+            recorderMutex.withLock {
+                if (!recorder.state.value.isRecording) return@withLock
+                isRecorderTransitioning.set(true)
+                isFinalizingRecording.set(true)
+                try {
+                    val elapsedSecHint = _uiState.value.recorder.elapsedMs / 1000.0
+                    val recordedFile = recorder.stop()
+                    if (recordedFile != null && recordedFile.exists() && recordedFile.length() > 0L) {
+                        val gen = audioGeneration.incrementAndGet()
+                        val displayName = MusicTheoryUtil.normalizeFileName(recordedFile.name)
+                        val durationSec = withContext(Dispatchers.IO) {
+                            probeFileDurationSec(recordedFile)
+                                ?: elapsedSecHint.takeIf { it > 0.0 }
+                                ?: 0.0
+                        }
+                        if (gen == audioGeneration.get()) {
+                            val sourceRef = AudioSourceRef.FileSource(recordedFile, displayName)
+                            activeAudioSource = sourceRef
+                            preDecodedAudio = null
+                            lastAnalyzedAudio16k = null
+                            _uiState.update {
+                                it.copy(
+                                    audioSummary = AudioSourceSummary(
+                                        fileName = displayName,
+                                        durationSec = durationSec,
+                                        isRecordedInApp = true
+                                    ),
+                                    errorMessageJa = null
+                                )
+                            }
+                        }
+                    } else {
+                        showError("録音データが短すぎるか保存に失敗しました。もう一度お試しください。")
+                    }
+                } finally {
+                    isFinalizingRecording.set(false)
+                    isRecorderTransitioning.set(false)
+                    // Sync recording flag immediately after WAV registration completes.
+                    val actualRecording = recorder.state.value.isRecording
+                    _uiState.update { current ->
+                        current.copy(recorder = current.recorder.copy(isRecording = actualRecording))
+                    }
                 }
-                activeAudioSource = AudioSourceRef.FileSource(recordedFile, displayName)
-                lastAnalyzedAudio16k = null
-                _uiState.update {
-                    it.copy(
-                        audioSummary = AudioSourceSummary(
-                            fileName = displayName,
-                            durationSec = durationSec,
-                            isRecordedInApp = true
-                        ),
-                        errorMessageJa = null
-                    )
-                }
-            } else {
-                showError("録音データが短すぎるか保存に失敗しました。もう一度お試しください。")
             }
         }
     }
@@ -474,18 +638,29 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     // -------------------------------------------------------------------------
 
     fun refreshSampleAvailability() {
-        val available = findDefaultSampleDirectory() != null
-        _uiState.update { it.copy(hasSampleAssets = available) }
+        sampleRefreshJob?.cancel()
+        sampleRefreshJob = viewModelScope.launch {
+            val available = withContext(Dispatchers.IO) {
+                findDefaultSampleDirectory() != null
+            }
+            _uiState.update { it.copy(hasSampleAssets = available) }
+        }
     }
 
     fun loadDefaultSampleAssets() {
-        val sampleDir = findDefaultSampleDirectory()
-        if (sampleDir == null) {
-            refreshSampleAvailability()
-            showError("端末内にサンプル音源ディレクトリが見つかりません。")
-            return
+        if (isAnalysisRunning()) return
+        sampleLoadJob?.cancel()
+        sampleLoadJob = viewModelScope.launch {
+            val sampleDir = withContext(Dispatchers.IO) {
+                findDefaultSampleDirectory()
+            }
+            if (sampleDir == null) {
+                _uiState.update { it.copy(hasSampleAssets = false) }
+                showError("端末内にサンプル音源ディレクトリが見つかりません。")
+                return@launch
+            }
+            loadSampleFromDirectoryInternal(dir = sampleDir, scoreMode = "mxl", autoAnalyze = false)
         }
-        loadSampleFromDirectory(dir = sampleDir, scoreMode = "mxl", autoAnalyze = false)
     }
 
     fun loadSampleFromDirectory(
@@ -493,79 +668,117 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         scoreMode: String = "mxl",
         autoAnalyze: Boolean = false
     ) {
-        importJob?.cancel()
-        importJob = viewModelScope.launch {
-            if (!dir.exists() || !dir.isDirectory) {
-                showError("サンプルディレクトリが見つかりません: ${dir.absolutePath}")
-                return@launch
-            }
+        if (isAnalysisRunning()) return
+        sampleLoadJob?.cancel()
+        sampleLoadJob = viewModelScope.launch {
+            loadSampleFromDirectoryInternal(dir = dir, scoreMode = scoreMode, autoAnalyze = autoAnalyze)
+        }
+    }
 
-            val files = withContext(Dispatchers.IO) {
-                dir.listFiles()
-                    ?.filter { it.isFile }
-                    ?.sortedBy { MusicTheoryUtil.normalizeFileName(it.name).lowercase(Locale.ROOT) }
-                    .orEmpty()
-            }
-            if (files.isEmpty()) {
-                showError("サンプルディレクトリ内にファイルがありません: ${dir.name}")
-                return@launch
-            }
+    private suspend fun loadSampleFromDirectoryInternal(
+        dir: File,
+        scoreMode: String,
+        autoAnalyze: Boolean
+    ) {
+        val validatedDir = withContext(Dispatchers.IO) {
+            validateAllowedSampleDirectory(dir)
+        }
+        if (validatedDir == null) {
+            showError("許可されたサンプルディレクトリが見つかりません。")
+            return
+        }
 
-            val normalizedMode = scoreMode.trim().lowercase(Locale.ROOT)
-            val pdfFile = files.firstOrNull { AudioFormatRegistry.extractExtension(it.name) == "pdf" }
-            val audioFile = selectPreferredAudioFile(files)
-            val scoreFile = selectPreferredScoreFile(files, normalizedMode)
+        val files = withContext(Dispatchers.IO) {
+            validatedDir.listFiles()
+                ?.filter { it.isFile }
+                ?.sortedBy { MusicTheoryUtil.normalizeFileName(it.name).lowercase(Locale.ROOT) }
+                .orEmpty()
+        }
+        if (files.isEmpty()) {
+            showError("サンプルディレクトリ内にファイルがありません。")
+            return
+        }
 
-            // Reset prior score/PDF before loading the requested mode cleanly.
+        val normalizedMode = scoreMode.trim().lowercase(Locale.ROOT)
+        val pdfFile = files.firstOrNull { AudioFormatRegistry.extractExtension(it.name) == "pdf" }
+        val audioFile = selectPreferredAudioFile(files)
+        val scoreFile = selectPreferredScoreFile(files, normalizedMode)
+
+        // Cancel in-flight imports and reset both score/PDF and audio state atomically.
+        scoreImportJob?.cancel()
+        scoreImportJob = null
+        audioImportJob?.cancel()
+        audioImportJob = null
+        stopAndResetPlayback()
+
+        val sGen = scoreGeneration.incrementAndGet()
+        val aGen = audioGeneration.incrementAndGet()
+        activeAudioSource = null
+        preDecodedAudio = null
+        lastAnalyzedAudio16k = null
+
+        pdfOpMutex.withLock {
             pdfRenderJob?.cancel()
             pdfRenderJob = null
             pdfRepository.close()
-            _uiState.update {
-                it.copy(
-                    scoreDocument = null,
-                    scoreSummary = null,
-                    pdfPageBitmap = null,
-                    pdfCurrentPage = 0,
-                    pdfTotalPages = 0,
-                    errorMessageJa = null
-                )
-            }
+        }
 
-            when (normalizedMode) {
-                "pdf" -> {
-                    if (pdfFile != null) {
-                        importPdfFileInternal(pdfFile)
-                    } else {
-                        showError("PDFサンプルファイルが見つかりません。")
-                    }
-                }
+        _uiState.update {
+            it.copy(
+                scoreDocument = null,
+                scoreSummary = null,
+                audioSummary = null,
+                pdfPageBitmap = null,
+                pdfCurrentPage = 0,
+                pdfTotalPages = 0,
+                errorMessageJa = null
+            )
+        }
 
-                "audio", "none", "audio_only" -> {
-                    // Intentionally leave score & PDF cleared for pure audio-only mode.
-                }
+        val loadErrors = ArrayList<String>()
 
-                else -> {
-                    if (scoreFile != null) {
-                        importScoreFileInternal(scoreFile)
-                    }
-                    if (pdfFile != null) {
-                        importPdfFileInternal(pdfFile)
-                    }
+        when (normalizedMode) {
+            "pdf" -> {
+                if (pdfFile != null) {
+                    importPdfFileInternal(pdfFile, sGen)?.let { loadErrors.add(it) }
+                } else {
+                    loadErrors.add("PDFサンプルファイルが見つかりません。")
                 }
             }
 
-            if (audioFile != null) {
-                importAudioFileInternal(audioFile, isRecordedInApp = false)
-            } else {
-                showError("対応する音声サンプルファイルが見つかりません。")
-                return@launch
+            "audio", "none", "audio_only" -> {
+                // Intentionally leave score & PDF cleared for pure audio-only mode.
             }
 
-            refreshSampleAvailability()
-
-            if (autoAnalyze && activeAudioSource != null) {
-                startAnalysis()
+            else -> {
+                if (scoreFile != null) {
+                    importScoreFileInternal(scoreFile, sGen)?.let { loadErrors.add(it) }
+                }
+                if (pdfFile != null) {
+                    importPdfFileInternal(pdfFile, sGen)?.let { loadErrors.add(it) }
+                }
             }
+        }
+
+        if (audioFile != null) {
+            importAudioFileInternal(
+                file = audioFile,
+                isRecordedInApp = false,
+                expectedGen = aGen,
+                clearExistingError = false
+            )?.let { loadErrors.add(it) }
+        } else {
+            loadErrors.add("対応する音声サンプルファイルが見つかりません。")
+        }
+
+        if (loadErrors.isNotEmpty()) {
+            showError(loadErrors.joinToString(" / "))
+        }
+
+        refreshSampleAvailability()
+
+        if (autoAnalyze && activeAudioSource != null && loadErrors.isEmpty()) {
+            startAnalysis()
         }
     }
 
@@ -582,19 +795,20 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startAnalysis() {
+        // Guard against double-taps while an analysis run is already active.
+        if (analysisJob?.isActive == true) return
+        if (_uiState.value.recorder.isRecording || isRecorderTransitioning.get() || isFinalizingRecording.get()) {
+            showError("録音を停止して保存が完了してから解析を開始してください。")
+            return
+        }
         val audioSource = activeAudioSource
         if (audioSource == null) {
             showError("解析する音声ファイルを選択するか、アプリ内で録音してください。")
             return
         }
-        if (_uiState.value.recorder.isRecording) {
-            showError("録音を停止してから解析を開始してください。")
-            return
-        }
 
-        player.stop()
-        activePlaybackWindow = null
-        analysisJob?.cancel()
+        stopAndResetPlayback()
+        val runId = analysisRunId.incrementAndGet()
 
         val scoreDoc = _uiState.value.scoreDocument
         val config = _uiState.value.analysisConfig
@@ -626,20 +840,26 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     decodeAudio = { decodeActiveAudio(audioSource) },
                     config = config,
                     onProgress = { progress ->
-                        _uiState.update { current ->
-                            if (current.screen == AppScreen.ANALYZING) {
-                                current.copy(analysisProgress = progress)
-                            } else {
-                                current
+                        if (runId == analysisRunId.get()) {
+                            _uiState.update { current ->
+                                if (current.screen == AppScreen.ANALYZING) {
+                                    current.copy(analysisProgress = progress)
+                                } else {
+                                    current
+                                }
                             }
                         }
                     }
                 )
 
+                coroutineContext.ensureActive()
+                if (runId != analysisRunId.get()) return@launch
+
                 lastAnalyzedAudio16k = outcome.audio16k
+                val latestPdfCount = pdfRepository.pageCount
                 val defaultTab = when {
                     outcome.scoreDocument != null -> FeedbackTab.SCORE_CANVAS
-                    pdfRepository.pageCount > 0 -> FeedbackTab.PDF_OVERLAY
+                    latestPdfCount > 0 -> FeedbackTab.PDF_OVERLAY
                     else -> FeedbackTab.ISSUE_LIST
                 }
 
@@ -654,7 +874,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                         selectedMeasureNumber = null,
                         selectedIssueId = null,
                         pdfCurrentPage = 0,
-                        pdfTotalPages = pdfRepository.pageCount,
+                        pdfTotalPages = latestPdfCount,
                         audioSummary = current.audioSummary?.copy(
                             durationSec = outcome.audio16k.durationSec
                         ),
@@ -672,24 +892,27 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
 
-                if (pdfRepository.pageCount > 0) {
+                if (latestPdfCount > 0) {
                     selectPdfPage(0)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        screen = AppScreen.HOME,
-                        analysisProgress = null,
-                        errorMessageJa = "解析中にエラーが発生しました: ${e.message ?: e.javaClass.simpleName}"
-                    )
+                if (runId == analysisRunId.get()) {
+                    _uiState.update {
+                        it.copy(
+                            screen = AppScreen.HOME,
+                            analysisProgress = null,
+                            errorMessageJa = "解析中にエラーが発生しました: ${e.message ?: e.javaClass.simpleName}"
+                        )
+                    }
                 }
             }
         }
     }
 
     fun cancelAnalysis() {
+        analysisRunId.incrementAndGet()
         analysisJob?.cancel()
         analysisJob = null
         _uiState.update {
@@ -701,8 +924,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun navigateHome() {
-        player.stop()
-        activePlaybackWindow = null
+        stopAndResetPlayback()
         _uiState.update {
             it.copy(
                 screen = AppScreen.HOME,
@@ -731,8 +953,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectMeasure(measureNumber: Int) {
-        player.stop()
-        activePlaybackWindow = null
+        stopAndResetPlayback()
 
         val report = _uiState.value.report
         val firstIssueInMeasure = report?.issues?.firstOrNull { it.measureNumber == measureNumber }
@@ -746,8 +967,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectIssue(issue: ClinicIssue) {
-        player.stop()
-        activePlaybackWindow = null
+        stopAndResetPlayback()
 
         _uiState.update {
             it.copy(
@@ -759,8 +979,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissSelection() {
-        player.stop()
-        activePlaybackWindow = null
+        stopAndResetPlayback()
         _uiState.update {
             it.copy(
                 selectedMeasureNumber = null,
@@ -800,10 +1019,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun togglePlayPause() {
-        if (_uiState.value.playback.isPlaying) {
-            playbackPrepJob?.cancel()
-            playbackPrepJob = null
-            player.stop()
+        if (_uiState.value.playback.isPlaying || playbackPrepJob?.isActive == true) {
+            stopAndResetPlayback()
             return
         }
         startPlaybackForCurrentSelection()
@@ -822,11 +1039,11 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectSoloPart(partId: String?) {
-        val wasPlaying = _uiState.value.playback.isPlaying
+        val wasActive = _uiState.value.playback.isPlaying || playbackPrepJob?.isActive == true
         _uiState.update { current ->
             current.copy(playback = current.playback.copy(soloPartId = partId))
         }
-        if (wasPlaying) {
+        if (wasActive) {
             startPlaybackForCurrentSelection()
         }
     }
@@ -837,26 +1054,48 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
-        importJob?.cancel()
+        analysisRunId.incrementAndGet()
+        playbackSessionId.incrementAndGet()
+        scoreImportJob?.cancel()
+        audioImportJob?.cancel()
+        sampleLoadJob?.cancel()
+        sampleRefreshJob?.cancel()
         analysisJob?.cancel()
         pdfRenderJob?.cancel()
         playbackPrepJob?.cancel()
         recorder.release()
         player.release()
-        pdfRepository.closeBlocking()
+        // Close native PdfRenderer off the Main thread without blocking ViewModel teardown.
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            pdfOpMutex.withLock {
+                pdfRepository.close()
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
     // Internal Helpers
     // -------------------------------------------------------------------------
 
+    private fun isAnalysisRunning(): Boolean = analysisJob?.isActive == true
+
+    private fun stopAndResetPlayback() {
+        playbackSessionId.incrementAndGet()
+        playbackPrepJob?.cancel()
+        playbackPrepJob = null
+        activePlaybackWindow = null
+        player.stop()
+    }
+
     private fun observeRecorderState() {
         viewModelScope.launch {
             recorder.state.collect { recState ->
+                // Keep UI recording state active while stopRecording() finalizes WAV registration.
+                val effectiveRecording = recState.isRecording || isFinalizingRecording.get()
                 _uiState.update { current ->
                     current.copy(
                         recorder = current.recorder.copy(
-                            isRecording = recState.isRecording,
+                            isRecording = effectiveRecording,
                             elapsedMs = recState.elapsedMs,
                             currentDb = recState.currentDb,
                             waveformPeaks = recState.waveformPeaks
@@ -930,6 +1169,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         val soloPartId = state.playback.soloPartId
 
         playbackPrepJob?.cancel()
+        val sessionId = playbackSessionId.incrementAndGet()
         playbackPrepJob = viewModelScope.launch(Dispatchers.Default) {
             try {
                 val referenceSamples = if (scoreDoc != null && window.scoreEndSec > window.scoreStartSec) {
@@ -944,7 +1184,9 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     FloatArray(0)
                 }
-                if (!isActive) return@launch
+
+                ensureActive()
+                if (sessionId != playbackSessionId.get()) return@launch
 
                 activePlaybackWindow = window
                 player.playSegment(
@@ -960,7 +1202,9 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showError("A/B再生の開始に失敗しました: ${e.message ?: e.javaClass.simpleName}")
+                if (sessionId == playbackSessionId.get()) {
+                    showError("A/B再生の開始に失敗しました: ${e.message ?: e.javaClass.simpleName}")
+                }
             }
         }
     }
@@ -996,17 +1240,39 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         return pages
     }
 
-    private suspend fun decodeActiveAudio(source: AudioSourceRef): AudioBuffer = when (source) {
-        is AudioSourceRef.UriSource -> audioDecoder.decode(appContext, source.uri)
-        is AudioSourceRef.FileSource -> audioDecoder.decodeFile(source.file)
+    private suspend fun decodeActiveAudio(source: AudioSourceRef): AudioBuffer {
+        val cached = preDecodedAudio
+        if (cached != null && cached.first == source) {
+            return cached.second
+        }
+        return when (source) {
+            is AudioSourceRef.UriSource -> audioDecoder.decode(appContext, source.uri)
+            is AudioSourceRef.FileSource -> audioDecoder.decodeFile(source.file)
+        }
+    }
+
+    private fun allowedSampleRootDirs(): List<File> {
+        val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val candidates = listOfNotNull(
+            appContext.getExternalFilesDir(SAMPLES_DIR_NAME),
+            File(downloadsDir, SHARED_DOWNLOAD_SAMPLES_NAME)
+        )
+        return candidates.mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+    }
+
+    private fun validateAllowedSampleDirectory(dir: File): File? {
+        val canonicalTarget = runCatching { dir.canonicalFile }.getOrNull() ?: return null
+        if (!canonicalTarget.exists() || !canonicalTarget.isDirectory) return null
+        val targetPath = canonicalTarget.toPath()
+        val allowedRoots = allowedSampleRootDirs()
+        val isAllowed = allowedRoots.any { root ->
+            targetPath.startsWith(root.toPath())
+        }
+        return if (isAllowed) canonicalTarget else null
     }
 
     private fun findDefaultSampleDirectory(): File? {
-        val candidates = listOfNotNull(
-            appContext.getExternalFilesDir(SAMPLES_DIR_NAME),
-            File(SHARED_DOWNLOAD_SAMPLES_PATH)
-        )
-        return candidates.firstOrNull { dir ->
+        return allowedSampleRootDirs().firstOrNull { dir ->
             dir.exists() && dir.isDirectory && hasSupportedSampleFiles(dir)
         }
     }
@@ -1019,6 +1285,16 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     AudioFormatRegistry.isSupportedScoreFile(file.name)
                 )
         }
+    }
+
+    private fun isSupportedAudioMime(mime: String?): Boolean {
+        if (mime.isNullOrBlank()) return false
+        val normalized = mime.lowercase(Locale.ROOT)
+        return normalized.startsWith("audio/") ||
+            normalized == "application/ogg" ||
+            normalized == "video/mp4" ||
+            normalized == "video/webm" ||
+            normalized == "video/3gpp"
     }
 
     private fun selectPreferredScoreFile(files: List<File>, scoreMode: String): File? {
@@ -1127,6 +1403,6 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         private const val REFERENCE_SAMPLE_RATE: Int = 22_050
         private const val RECORDINGS_SUBDIR: String = "recordings"
         private const val SAMPLES_DIR_NAME: String = "samples"
-        private const val SHARED_DOWNLOAD_SAMPLES_PATH: String = "/sdcard/Download/SoundClinicSamples"
+        private const val SHARED_DOWNLOAD_SAMPLES_NAME: String = "SoundClinicSamples"
     }
 }
