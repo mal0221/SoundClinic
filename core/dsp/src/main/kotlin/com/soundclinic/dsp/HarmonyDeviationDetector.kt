@@ -163,6 +163,13 @@ class HarmonyDeviationDetector {
                 measureByNumber = measureByNumber,
                 alignment = alignment
             )
+            if (beatBuckets.size > bucketCacheSal.size) {
+                val newSize = max(beatBuckets.size, bucketCacheSal.size * 2)
+                bucketCacheSal = Array(newSize) { FloatArray(PitchSalienceExtractor.NUM_CENT_BINS) }
+                bucketCacheDir = Array(newSize) { FloatArray(PitchSalienceExtractor.NUM_SEMITONES) }
+                bucketCacheMaxSal = FloatArray(newSize)
+                bucketCacheMaxDir = FloatArray(newSize)
+            }
             val sliceStartLoc = resolveMeasureAndBeat(
                 scoreSec = slice.startSec,
                 sortedMeasures = sortedMeasures,
@@ -171,18 +178,9 @@ class HarmonyDeviationDetector {
             )
 
             // Lazily cache per-bucket averages only for buckets that actually require full 480-bin inspection
-            var bucketCacheInit = false
             val bucketSalReady = BooleanArray(beatBuckets.size)
             fun ensureBucketAvg(bIdx: Int) {
-                if (beatBuckets.size < 2 || bucketSalReady[bIdx]) return
-                val needed = beatBuckets.size
-                if (!bucketCacheInit || bucketCacheSal.size < needed) {
-                    bucketCacheSal = Array(needed) { FloatArray(PitchSalienceExtractor.NUM_CENT_BINS) }
-                    bucketCacheDir = Array(needed) { FloatArray(PitchSalienceExtractor.NUM_SEMITONES) }
-                    bucketCacheMaxSal = FloatArray(needed)
-                    bucketCacheMaxDir = FloatArray(needed)
-                    bucketCacheInit = true
-                }
+                if (beatBuckets.size < 2 || bIdx !in beatBuckets.indices || bucketSalReady[bIdx]) return
                 val frames = beatBuckets[bIdx].frames
                 if (frames.isEmpty()) {
                     bucketCacheMaxSal[bIdx] = 0f

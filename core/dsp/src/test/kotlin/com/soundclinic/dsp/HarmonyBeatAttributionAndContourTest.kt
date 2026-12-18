@@ -589,4 +589,39 @@ class HarmonyBeatAttributionAndContourTest {
         )
         assertNull(silentReport.visualContour)
     }
+
+    @Test
+    fun `two-bucket slice followed by four-bucket and ten-bucket unison slices does not shrink or overflow bucket cache`() {
+        val sr = 16000
+        val bpm = 60.0 // 1 beat = 1.0 s
+        val partNames = listOf("Soprano", "Alto")
+        val measures = listOf(
+            MeasureInfo(1, 0.0, 2.0, TimeSignature(2, 4), bpm),   // 2 buckets
+            MeasureInfo(2, 2.0, 4.0, TimeSignature(4, 4), bpm),   // 4 buckets (> 2)
+            MeasureInfo(3, 6.0, 5.0, TimeSignature(10, 4), 120.0) // 10 buckets (> initial 8)
+        )
+        val sliceSpecs = listOf(
+            Triple(measures[0], 0.0, 2.0 to intArrayOf(60)), // 2-bucket unison -> populates bucketCache
+            Triple(measures[1], 0.0, 4.0 to intArrayOf(64)), // 4-bucket doubled unison -> triggers detectBimodalSplitForPitch directly
+            Triple(measures[2], 0.0, 5.0 to intArrayOf(67))  // 10-bucket unison -> verifies cache growth past initial 8
+        )
+        val (score, timeline) = buildSimpleScore(measures, partNames, sliceSpecs) { _, pitches ->
+            mapOf(pitches[0] to listOf("Soprano", "Alto"))
+        }
+
+        val pcm = FloatArray((11.5 * sr).toInt())
+        renderTone(pcm, sr, 0.02, 1.94, 60.0)
+        renderTone(pcm, sr, 2.02, 3.94, 64.0)
+        renderTone(pcm, sr, 6.02, 4.94, 67.0)
+
+        val salience = PitchSalienceExtractor().extract(AudioBuffer(pcm, sr, "bucket_cache_growth.wav"))
+        val alignment = buildIdentityAlignment(measures, 11.0)
+        val result = HarmonyDeviationDetector().detect(score, timeline, alignment, salience, AnalysisConfig())
+
+        assertNotNull(result)
+        assertTrue(
+            "Clean unison slices across 2, 4, and 10 beat buckets should not produce spurious unison spread issues: ${result.issues}",
+            result.issues.none { it.type == IssueType.HARMONY_UNISON_SPREAD }
+        )
+    }
 }

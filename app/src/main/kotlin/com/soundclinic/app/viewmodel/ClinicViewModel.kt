@@ -1111,6 +1111,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                runCatching { Log.e(TAG, "Analysis failed", e) }
                 if (runId == analysisRunId.get()) {
                     _uiState.update {
                         it.copy(
@@ -2087,7 +2088,11 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                             analysisCoordinator.mapScoreSecToAudioSec(it, safeEndSec)
                         } ?: window.audioEndSec
                         val minEnd = (window.audioStartSec + 0.1).coerceAtMost(audio16k.durationSec)
-                        val clampedAudioEnd = mappedAudioEnd.coerceIn(minEnd, audio16k.durationSec)
+                        val clampedAudioEnd = if (mappedAudioEnd.isFinite()) {
+                            mappedAudioEnd.coerceIn(minEnd, audio16k.durationSec)
+                        } else {
+                            window.audioEndSec.coerceIn(minEnd, audio16k.durationSec)
+                        }
                         effectiveWindow = window.copy(
                             audioEndSec = clampedAudioEnd,
                             scoreEndSec = safeEndSec
@@ -2380,6 +2385,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         private const val SESSIONS_SUBDIR: String = "sessions"
         private const val SAMPLES_DIR_NAME: String = "samples"
         private const val SHARED_DOWNLOAD_SAMPLES_NAME: String = "SoundClinicSamples"
+        private const val TAG: String = "ClinicViewModel"
         private const val E2E_LOG_TAG: String = "SoundClinicE2E"
         private const val COUNT_IN_BEATS: Int = 4
         private const val DEFAULT_LOOP_SPAN_MEASURES: Int = 4
