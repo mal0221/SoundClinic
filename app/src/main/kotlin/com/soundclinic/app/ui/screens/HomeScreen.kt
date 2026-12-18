@@ -550,7 +550,7 @@ private fun RecorderWaveformStrip(
         val maxHalfHeight = (size.height * 0.44f).coerceAtLeast(2f)
 
         visiblePeaks.forEachIndexed { index, rawPeak ->
-            val peak = rawPeak.coerceIn(0f, 1f)
+            val peak = if (rawPeak.isFinite()) rawPeak.coerceIn(0f, 1f) else 0f
             val x = 4.dp.toPx() + index * barSpacing
             val halfH = (peak * maxHalfHeight).coerceAtLeast(1.dp.toPx())
             drawLine(

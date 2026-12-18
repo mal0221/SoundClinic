@@ -35,7 +35,10 @@ object PdfOverlayGeometry {
         bitmapWidth: Int,
         bitmapHeight: Int
     ): PixelRect {
-        if (containerWidth <= 0f || containerHeight <= 0f || bitmapWidth <= 0 || bitmapHeight <= 0) {
+        if (!containerWidth.isFinite() || !containerHeight.isFinite() ||
+            containerWidth <= 0f || containerHeight <= 0f ||
+            bitmapWidth <= 0 || bitmapHeight <= 0
+        ) {
             return PixelRect(0f, 0f, 0f, 0f)
         }
         val bitmapAspect = bitmapWidth.toFloat() / bitmapHeight.toFloat()

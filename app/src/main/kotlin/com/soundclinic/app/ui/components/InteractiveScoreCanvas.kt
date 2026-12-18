@@ -661,7 +661,8 @@ private fun DrawScope.drawIssueOverlayColumn(
     val issueX = ScoreCanvasGeometry.measureX(layout, issue.measureNumber, issue.beatInMeasure)
         ?: span.startX
     val colWidth = (span.width / span.beatsPerMeasure.toFloat().coerceAtLeast(1f))
-        .coerceIn(14.dp.toPx(), span.width)
+        .coerceAtLeast(14.dp.toPx())
+        .coerceAtMost(span.width)
     val clampedWidth = colWidth.coerceAtMost((span.endX - issueX).coerceAtLeast(8.dp.toPx()))
     val colTop = layout.headerHeight
     val colHeight = (stavesBottomY - colTop).coerceAtLeast(20.dp.toPx())

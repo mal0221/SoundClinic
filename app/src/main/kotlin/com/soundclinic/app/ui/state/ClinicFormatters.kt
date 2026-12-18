@@ -10,6 +10,7 @@ import com.soundclinic.model.IssueType
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Pure deterministic Japanese copy & tabular numeric formatters for the Swiss UI.
@@ -20,6 +21,7 @@ object ClinicFormatters {
         String.format(Locale.US, "m.%03d", measureNumber)
 
     fun formatBeat(beatInMeasure: Double): String {
+        if (!beatInMeasure.isFinite()) return "--"
         val displayBeat = beatInMeasure + 1.0
         val rounded = (displayBeat * 10.0).roundToInt() / 10.0
         return if (abs(rounded - rounded.roundToInt()) < 0.05) {
@@ -30,32 +32,39 @@ object ClinicFormatters {
     }
 
     fun formatCents(cents: Double): String {
+        if (!cents.isFinite()) return "--"
         val rounded = cents.roundToInt()
         return if (rounded > 0) "+${rounded}¢" else "${rounded}¢"
     }
 
     fun formatMs(ms: Double): String {
+        if (!ms.isFinite()) return "--"
         val rounded = ms.roundToInt()
         return if (rounded > 0) "+${rounded}ms" else "${rounded}ms"
     }
 
-    fun formatBpm(bpm: Double): String =
-        String.format(Locale.US, "%.0f BPM", bpm)
+    fun formatBpm(bpm: Double): String {
+        if (!bpm.isFinite() || bpm <= 0.0) return "-- BPM"
+        return String.format(Locale.US, "%.0f BPM", bpm)
+    }
 
     fun formatDurationSec(durationSec: Double): String {
-        val safeSec = durationSec.coerceAtLeast(0.0)
-        val totalTenths = (safeSec * 10.0).roundToInt()
-        val minutes = totalTenths / 600
-        val seconds = (totalTenths % 600) / 10
-        val tenths = totalTenths % 10
+        if (!durationSec.isFinite()) return "--:--.-"
+        val safeSec = durationSec.coerceIn(0.0, 359_999.9)
+        val totalTenths = (safeSec * 10.0).roundToLong()
+        val minutes = totalTenths / 600L
+        val seconds = (totalTenths % 600L) / 10L
+        val tenths = totalTenths % 10L
         return String.format(Locale.US, "%02d:%02d.%d", minutes, seconds, tenths)
     }
 
     fun formatElapsedMs(elapsedMs: Long): String =
         formatDurationSec(elapsedMs.coerceAtLeast(0L) / 1000.0)
 
-    fun formatDb(db: Float): String =
-        String.format(Locale.US, "%.1f dB", db.coerceIn(-96f, 6f))
+    fun formatDb(db: Float): String {
+        if (!db.isFinite()) return "-- dB"
+        return String.format(Locale.US, "%.1f dB", db.coerceIn(-96f, 6f))
+    }
 
     fun formatPageIndex(currentPageZeroBased: Int, totalPages: Int): String {
         if (totalPages <= 0) return "p.--/--"
@@ -64,6 +73,7 @@ object ClinicFormatters {
     }
 
     fun formatPercent(progress: Float): String {
+        if (!progress.isFinite()) return "--%"
         val pct = (progress.coerceIn(0f, 1f) * 100f).roundToInt()
         return String.format(Locale.US, "%d%%", pct)
     }
@@ -109,12 +119,12 @@ object ClinicFormatters {
 
     /** Short tabular metric label rendered on score canvas flags and compact list cells. */
     fun issueShortMetric(issue: ClinicIssue): String {
-        issue.deviationCents?.let { return formatCents(it) }
-        issue.deviationMs?.let { return formatMs(it) }
+        issue.deviationCents?.takeIf { it.isFinite() }?.let { return formatCents(it) }
+        issue.deviationMs?.takeIf { it.isFinite() }?.let { return formatMs(it) }
         val localBpm = issue.localBpm
         val expectedBpm = issue.expectedBpm
-        if (localBpm != null && expectedBpm != null) {
-            return "${localBpm.roundToInt()} BPM"
+        if (localBpm != null && expectedBpm != null && localBpm.isFinite() && expectedBpm.isFinite() && localBpm > 0.0) {
+            return formatBpm(localBpm)
         }
         return when (issue.type) {
             IssueType.HARMONY_WRONG_TONE -> "誤音"

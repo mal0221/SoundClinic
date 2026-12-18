@@ -86,7 +86,8 @@ object ScoreCanvasGeometry {
         rightPaddingPx: Float = 36f,
         bottomPaddingPx: Float = 32f
     ): ScoreCanvasLayout {
-        val clampedZoom = zoom.coerceIn(0.5f, 3.0f)
+        val safeZoom = if (zoom.isFinite()) zoom else 1f
+        val clampedZoom = safeZoom.coerceIn(0.5f, 3.0f)
         val beatWidth = baseBeatWidthPx * clampedZoom
         val minMeasureWidth = 56f * clampedZoom
 
@@ -155,8 +156,9 @@ object ScoreCanvasGeometry {
         beatInMeasure: Double = 0.0
     ): Float? {
         val span = layout.spanForMeasure(measureNumber) ?: return null
-        val fraction = if (span.beatsPerMeasure > 0.0) {
-            (beatInMeasure / span.beatsPerMeasure).coerceIn(0.0, 0.999)
+        val safeBeat = if (beatInMeasure.isFinite()) beatInMeasure else 0.0
+        val fraction = if (span.beatsPerMeasure.isFinite() && span.beatsPerMeasure > 0.0) {
+            (safeBeat / span.beatsPerMeasure).coerceIn(0.0, 0.999)
         } else {
             0.0
         }
@@ -174,7 +176,11 @@ object ScoreCanvasGeometry {
         for (span in layout.measureSpans) {
             val endSec = span.startSec + span.durationSec
             if (scoreSec <= endSec) {
-                val frac = ((scoreSec - span.startSec) / span.durationSec).coerceIn(0.0, 1.0)
+                val frac = if (span.durationSec.isFinite() && span.durationSec > 0.0) {
+                    ((scoreSec - span.startSec) / span.durationSec).coerceIn(0.0, 1.0)
+                } else {
+                    0.0
+                }
                 return span.startX + span.width * frac.toFloat()
             }
         }

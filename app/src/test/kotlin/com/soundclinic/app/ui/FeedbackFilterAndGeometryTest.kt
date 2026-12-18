@@ -331,4 +331,68 @@ class FeedbackFilterAndGeometryTest {
         assertEquals("01:05.4", ClinicFormatters.formatDurationSec(65.4))
         assertEquals("64%", ClinicFormatters.formatPercent(0.64f))
     }
+
+    @Test
+    fun formatters_handleNonFiniteValuesWithoutThrowing() {
+        for (nonFinite in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            assertEquals("--", ClinicFormatters.formatBeat(nonFinite))
+            assertEquals("--", ClinicFormatters.formatCents(nonFinite))
+            assertEquals("--", ClinicFormatters.formatMs(nonFinite))
+            assertEquals("-- BPM", ClinicFormatters.formatBpm(nonFinite))
+            assertEquals("--:--.-", ClinicFormatters.formatDurationSec(nonFinite))
+        }
+        assertEquals("-- BPM", ClinicFormatters.formatBpm(0.0))
+        assertEquals("-- BPM", ClinicFormatters.formatBpm(-120.0))
+
+        for (nonFiniteFloat in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            assertEquals("-- dB", ClinicFormatters.formatDb(nonFiniteFloat))
+            assertEquals("--%", ClinicFormatters.formatPercent(nonFiniteFloat))
+        }
+    }
+
+    @Test
+    fun scoreCanvasGeometry_handlesEmptyScoreAndNonFiniteInputsSafely() {
+        val emptyScore = ScoreDocument(
+            title = "Empty",
+            format = ScoreFormat.MIDI,
+            parts = emptyList(),
+            measures = emptyList(),
+            notes = emptyList(),
+            totalDurationSec = 0.0
+        )
+
+        val emptyLayout = ScoreCanvasGeometry.computeLayout(emptyScore, zoom = Float.NaN)
+        assertTrue(emptyLayout.totalWidth.isFinite() && emptyLayout.totalWidth > 0f)
+        assertTrue(emptyLayout.totalHeight.isFinite() && emptyLayout.totalHeight > 0f)
+        assertNull(ScoreCanvasGeometry.measureX(emptyLayout, 1, 0.0))
+        assertNull(ScoreCanvasGeometry.playheadX(emptyLayout, 0.0))
+        assertNull(ScoreCanvasGeometry.hitTestMeasure(emptyLayout, 100f))
+        assertNull(ScoreCanvasGeometry.hitTestIssue(emptyLayout, emptyList(), Float.NaN, Float.NaN))
+
+        val layout = ScoreCanvasGeometry.computeLayout(sampleScoreWithVariableMeter(), zoom = Float.POSITIVE_INFINITY)
+        val span52 = layout.spanForMeasure(52)!!
+        assertEquals(span52.startX, ScoreCanvasGeometry.measureX(layout, 52, Double.NaN)!!, 0.01f)
+        assertNull(ScoreCanvasGeometry.playheadX(layout, Double.NaN))
+    }
+
+    @Test
+    fun pdfOverlayGeometry_handlesZeroAndNonFiniteViewportSafely() {
+        val zeroRect = PdfOverlayGeometry.computeImageDisplayRect(0f, 500f, 800, 1000)
+        assertEquals(PixelRect(0f, 0f, 0f, 0f), zeroRect)
+
+        val nanRect = PdfOverlayGeometry.computeImageDisplayRect(Float.NaN, Float.POSITIVE_INFINITY, 800, 1000)
+        assertEquals(PixelRect(0f, 0f, 0f, 0f), nanRect)
+
+        val box = MeasureLayoutBox(
+            measureNumber = 1,
+            pageIndex = 0,
+            systemIndex = 0,
+            leftNorm = 0.1f,
+            topNorm = 0.1f,
+            rightNorm = 0.5f,
+            bottomNorm = 0.5f
+        )
+        assertNull(PdfOverlayGeometry.hitTestBox(listOf(box), 0f, 0f, zeroRect))
+        assertNull(PdfOverlayGeometry.hitTestBox(listOf(box), Float.NaN, 10f, nanRect))
+    }
 }

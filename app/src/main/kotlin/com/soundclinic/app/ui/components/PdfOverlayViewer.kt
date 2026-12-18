@@ -69,7 +69,8 @@ fun PdfOverlayViewer(
     val issuesByMeasure = remember(issues) {
         issues.groupBy { it.measureNumber }
     }
-    val imageBitmap = remember(pageBitmap) { pageBitmap?.asImageBitmap() }
+    val validBitmap = pageBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    val imageBitmap = remember(validBitmap) { validBitmap?.asImageBitmap() }
 
     Column(
         modifier = modifier
@@ -204,6 +205,9 @@ fun PdfOverlayViewer(
                         bitmapWidth = imageBitmap.width,
                         bitmapHeight = imageBitmap.height
                     )
+                    if (pageBitmap == null || pageBitmap.isRecycled || imgRect.width <= 0f || imgRect.height <= 0f) {
+                        return@Canvas
+                    }
 
                     // Sharp crisp white page backdrop + 1dp frame
                     drawRect(
