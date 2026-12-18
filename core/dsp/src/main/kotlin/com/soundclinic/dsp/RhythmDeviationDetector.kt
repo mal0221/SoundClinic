@@ -41,10 +41,27 @@ class RhythmDeviationDetector {
             config = config
         )
 
+        val measureSimilarity = HashMap<Int, Float>()
+        if (alignment.alignmentCurve.isNotEmpty()) {
+            val sumByMeasure = HashMap<Int, Double>()
+            val countByMeasure = HashMap<Int, Int>()
+            for (pt in alignment.alignmentCurve) {
+                sumByMeasure[pt.measureNumber] = (sumByMeasure[pt.measureNumber] ?: 0.0) + pt.similarity
+                countByMeasure[pt.measureNumber] = (countByMeasure[pt.measureNumber] ?: 0) + 1
+            }
+            for ((mNum, sum) in sumByMeasure) {
+                val count = countByMeasure.getValue(mNum)
+                if (count > 0) {
+                    measureSimilarity[mNum] = (sum / count.toDouble()).toFloat()
+                }
+            }
+        }
+
         val attackingGroups = groupSimultaneousAttacks(score.notes)
         val onsetAndSpreadIssues = detectOnsetAndSpreadIssues(
             measures = score.measures,
             measureByNumber = measureByNumber,
+            measureSimilarity = measureSimilarity,
             snappedOnsets = alignment.snappedOnsets,
             attackingGroups = attackingGroups,
             onsetResult = onsetResult,
@@ -189,6 +206,7 @@ class RhythmDeviationDetector {
     private fun detectOnsetAndSpreadIssues(
         measures: List<MeasureInfo>,
         measureByNumber: Map<Int, MeasureInfo>,
+        measureSimilarity: Map<Int, Float>,
         snappedOnsets: List<SnappedOnset>,
         attackingGroups: List<AttackGroup>,
         onsetResult: OnsetDetectionResult,
@@ -201,12 +219,16 @@ class RhythmDeviationDetector {
         var maxOdf = 0f
         for (v in odf) if (v > maxOdf) maxOdf = v
         val minSpreadPeak = max(0.35f, maxOdf * 0.08f)
+        val minOnsetPeak = max(MIN_ONSET_ABS_PEAK, maxOdf * MIN_ONSET_ODF_RATIO)
 
         val onsetCandidates = ArrayList<ClinicIssue>()
         val spreadCandidates = ArrayList<ClinicIssue>()
 
         for (idx in snappedOnsets.indices) {
             val snapped = snappedOnsets[idx]
+            val mSim = measureSimilarity[snapped.measureNumber]
+            if (mSim != null && mSim < MIN_MEASURE_SIMILARITY) continue
+
             val group = findAttackGroup(attackingGroups, snapped.scoreOnsetSec) ?: continue
             val attackingParts = group.partIds.map { partNameById[it] ?: it }.distinct()
             if (attackingParts.isEmpty()) continue
@@ -268,8 +290,9 @@ class RhythmDeviationDetector {
                 }
             }
 
-            // 2. Early / Late onset relative to 2-measure linear beat grid t_grid
+            // 2. Early / Late onset relative to 2-measure linear beat grid t_grid (skip weak-ODF peaks)
             val devMs = snapped.deviationMs ?: continue
+            if (snapped.peakStrength < minOnsetPeak) continue
             if (abs(devMs) >= config.rhythmWarnMs) {
                 val severity = if (abs(devMs) >= config.rhythmCritMs) {
                     IssueSeverity.CRITICAL
@@ -325,7 +348,32 @@ class RhythmDeviationDetector {
 
         val coalescedOnsets = coalesceByMeasureAndType(onsetCandidates)
         val coalescedSpread = coalesceByMeasureAndType(spreadCandidates)
-        return coalescedOnsets + coalescedSpread
+        return capTopOnePerMeasure(coalescedOnsets + coalescedSpread)
+    }
+
+    private fun capTopOnePerMeasure(candidates: List<ClinicIssue>): List<ClinicIssue> {
+        if (candidates.size <= 1) return candidates
+        val bestByMeasure = LinkedHashMap<Int, ClinicIssue>(candidates.size)
+        for (c in candidates) {
+            val prev = bestByMeasure[c.measureNumber]
+            if (prev == null || isHigherRhythmPriority(c, prev)) {
+                bestByMeasure[c.measureNumber] = c
+            }
+        }
+        return bestByMeasure.values.toList()
+    }
+
+    private fun isHigherRhythmPriority(candidate: ClinicIssue, incumbent: ClinicIssue): Boolean {
+        val cSev = if (candidate.severity == IssueSeverity.CRITICAL) 1 else 0
+        val iSev = if (incumbent.severity == IssueSeverity.CRITICAL) 1 else 0
+        if (cSev != iSev) return cSev > iSev
+        val cMag = abs(candidate.deviationMs ?: 0.0)
+        val iMag = abs(incumbent.deviationMs ?: 0.0)
+        if (cMag != iMag) return cMag > iMag
+        if (candidate.beatInMeasure != incumbent.beatInMeasure) {
+            return candidate.beatInMeasure < incumbent.beatInMeasure
+        }
+        return candidate.id < incumbent.id
     }
 
     /**
@@ -465,6 +513,9 @@ class RhythmDeviationDetector {
 
     companion object {
         private const val SPREAD_HALF_WINDOW_SEC = 0.120
+        private const val MIN_MEASURE_SIMILARITY = 0.50f
+        private const val MIN_ONSET_ABS_PEAK = 0.45f
+        private const val MIN_ONSET_ODF_RATIO = 0.12f
         const val SPREAD_WARN_MS = 50.0
         const val SPREAD_CRIT_MS = 80.0
     }

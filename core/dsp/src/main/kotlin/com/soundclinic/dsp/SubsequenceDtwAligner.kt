@@ -628,8 +628,12 @@ class SubsequenceDtwAligner {
         for (measure in measures) {
             val mStart = measure.startSec
             val mEnd = measure.startSec + measure.durationSec
-            // Expand slightly if measure is very short (< 1.0 s) so OLS spans >= ~10 frames
-            val pad = if (measure.durationSec < 1.0) 0.5 * (1.0 - measure.durationSec) else 0.0
+            // Expand short measures (< 2.6 s, e.g. fast 185 BPM bars) so OLS spans >= ~26 frames across bar boundaries
+            val pad = if (measure.durationSec < MIN_BPM_WINDOW_SEC) {
+                0.5 * (MIN_BPM_WINDOW_SEC - measure.durationSec)
+            } else {
+                0.0
+            }
             val wStart = (mStart - pad).coerceAtLeast(scoreTimes.first())
             val wEnd = (mEnd + pad).coerceAtMost(scoreTimes.last())
 
@@ -943,6 +947,7 @@ class SubsequenceDtwAligner {
         private const val PENALTY_2X = 0.02f
         private const val PENALTY_3X = 0.04f
         private const val THIRD = 1f / 3f
+        private const val MIN_BPM_WINDOW_SEC = 2.6
 
         private const val COST_REST_SILENCE = 0.05f
         private const val COST_REST_SOUND = 0.85f
