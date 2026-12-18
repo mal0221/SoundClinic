@@ -91,6 +91,7 @@ fun MeasureDetailSheet(
     var isChordGuideExpanded by remember(measureNumber, measureIssues.isEmpty()) {
         mutableStateOf(measureIssues.isEmpty())
     }
+    val pinPlaybackDock = isSplitPane || portraitMaxHeight >= 280.dp
 
     val containerModifier = if (isSplitPane) {
         modifier
@@ -364,21 +365,39 @@ fun MeasureDetailSheet(
                     }
                 }
             }
+
+            // On ultra-compact portrait heights (< 280dp), keep playback dock inside scroll so Band 2 never collapses to 0dp
+            if (!pinPlaybackDock) {
+                SwissHairlineDivider(color = SwissColors.Hairline, thickness = 1.dp)
+                PinnedPlaybackDock(
+                    playback = playback,
+                    playbackAvailable = playbackAvailable,
+                    hasScoreReference = hasScoreReference,
+                    parts = parts,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSelectPlaybackSource = onSelectPlaybackSource,
+                    onToggleReferencePart = onToggleReferencePart,
+                    onClearReferenceParts = onClearReferenceParts,
+                    onSelectPlaybackSpeed = onSelectPlaybackSpeed
+                )
+            }
         }
 
-        // Band 3: Pinned Bottom Playback Dock (always visible outside verticalScroll)
-        SwissHairlineDivider(color = SwissColors.Hairline, thickness = 1.dp)
-        PinnedPlaybackDock(
-            playback = playback,
-            playbackAvailable = playbackAvailable,
-            hasScoreReference = hasScoreReference,
-            parts = parts,
-            onTogglePlayPause = onTogglePlayPause,
-            onSelectPlaybackSource = onSelectPlaybackSource,
-            onToggleReferencePart = onToggleReferencePart,
-            onClearReferenceParts = onClearReferenceParts,
-            onSelectPlaybackSpeed = onSelectPlaybackSpeed
-        )
+        // Band 3: Pinned Bottom Playback Dock (always visible outside verticalScroll on standard phones & split-pane)
+        if (pinPlaybackDock) {
+            SwissHairlineDivider(color = SwissColors.Hairline, thickness = 1.dp)
+            PinnedPlaybackDock(
+                playback = playback,
+                playbackAvailable = playbackAvailable,
+                hasScoreReference = hasScoreReference,
+                parts = parts,
+                onTogglePlayPause = onTogglePlayPause,
+                onSelectPlaybackSource = onSelectPlaybackSource,
+                onToggleReferencePart = onToggleReferencePart,
+                onClearReferenceParts = onClearReferenceParts,
+                onSelectPlaybackSpeed = onSelectPlaybackSpeed
+            )
+        }
     }
 }
 
@@ -446,7 +465,7 @@ private fun PinnedPlaybackDock(
                         PlayIcon(color = SwissColors.White, size = 12.dp)
                     }
                 },
-                modifier = Modifier.width(80.dp)
+                modifier = Modifier.widthIn(min = 80.dp)
             )
 
             if (hasScoreReference) {
@@ -618,7 +637,8 @@ private fun SpeedSelectorPills(
 private data class MetricCellSpec(
     val label: String,
     val value: String,
-    val isTargetCell: Boolean = false
+    val isTargetCell: Boolean = false,
+    val allowValueWrap: Boolean = isTargetCell
 )
 
 @Composable
@@ -636,7 +656,8 @@ private fun IssueMetricsRow(
             MetricCellSpec(
                 label = "対象",
                 value = "$partText (${ClinicFormatters.confidenceLabelJa(issue.attributionConfidence)})",
-                isTargetCell = true
+                isTargetCell = true,
+                allowValueWrap = true
             )
         )
 
@@ -652,7 +673,8 @@ private fun IssueMetricsRow(
             add(
                 MetricCellSpec(
                     label = "テンポ",
-                    value = "${ClinicFormatters.formatBpm(localBpm)} / 基準 ${ClinicFormatters.formatBpm(expectedBpm)}"
+                    value = "${ClinicFormatters.formatBpm(localBpm)} / 基準 ${ClinicFormatters.formatBpm(expectedBpm)}",
+                    allowValueWrap = true
                 )
             )
         }
@@ -674,12 +696,20 @@ private fun IssueMetricsRow(
             .border(1.dp, SwissColors.Hairline)
             .background(SwissColors.NeutralSurface)
     ) {
-        val totalWeight = cells.sumOf { if (it.isTargetCell) 1.25 else 0.75 }.toFloat()
+        val stackVertically = maxWidth < 200.dp
+        val useBalancedWeights = maxWidth < 220.dp
+        val totalWeight = cells.sumOf {
+            when {
+                useBalancedWeights -> 1.0
+                it.isTargetCell -> 1.25
+                else -> 0.75
+            }
+        }.toFloat()
         val minSingleRowWidth = 88.dp * (totalWeight / 0.75f)
-        val rows = if (cells.size <= 2 || maxWidth >= minSingleRowWidth) {
-            listOf(cells)
-        } else {
-            cells.chunked(2)
+        val rows = when {
+            stackVertically -> cells.map { listOf(it) }
+            cells.size <= 2 || maxWidth >= minSingleRowWidth -> listOf(cells)
+            else -> cells.chunked(2)
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -701,17 +731,26 @@ private fun IssueMetricsRow(
                                     .background(SwissColors.Hairline)
                             )
                         }
-                        val cellModifier = if (cell.isTargetCell) {
-                            Modifier.weight(1.25f)
-                        } else {
-                            Modifier
+                        val cellModifier = when {
+                            rowCells.size == 1 -> Modifier.fillMaxWidth()
+                            useBalancedWeights && rowCells.size == 2 -> {
+                                if (cell.isTargetCell) {
+                                    Modifier.weight(1.0f)
+                                } else {
+                                    Modifier
+                                        .weight(1.0f)
+                                        .widthIn(min = 88.dp)
+                                }
+                            }
+                            cell.isTargetCell -> Modifier.weight(1.25f)
+                            else -> Modifier
                                 .weight(0.75f)
                                 .widthIn(min = 88.dp)
                         }
                         MetricCell(
                             label = cell.label,
                             value = cell.value,
-                            isTargetCell = cell.isTargetCell,
+                            allowValueWrap = cell.allowValueWrap,
                             modifier = cellModifier
                         )
                     }
@@ -725,7 +764,7 @@ private fun IssueMetricsRow(
 private fun MetricCell(
     label: String,
     value: String,
-    isTargetCell: Boolean,
+    allowValueWrap: Boolean,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -744,8 +783,8 @@ private fun MetricCell(
             text = value,
             style = MaterialTheme.typography.labelLarge.tabular(),
             color = SwissColors.Ink,
-            maxLines = if (isTargetCell) 2 else 1,
-            softWrap = isTargetCell,
+            maxLines = if (allowValueWrap) 2 else 1,
+            softWrap = allowValueWrap,
             overflow = TextOverflow.Ellipsis
         )
     }
