@@ -4,6 +4,7 @@ import com.soundclinic.app.ui.state.DEFAULT_MAX_ISSUES_PER_CATEGORY
 import com.soundclinic.app.ui.state.FeedbackFilterState
 import com.soundclinic.app.ui.state.applyCategoryTopN
 import com.soundclinic.app.ui.state.filterIssues
+import com.soundclinic.app.ui.state.selectPreferredIssueForMeasure
 import com.soundclinic.model.AttributionConfidence
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueCategory
@@ -171,5 +172,55 @@ class FeedbackFilterStateTest {
             impactScoreProvider = { scores[it.id] ?: 0.0 }
         )
         assertEquals(listOf("a", "c", "crit"), top3.map { it.id })
+    }
+
+    @Test
+    fun selectPreferredIssueForMeasure_respectsActiveFiltersBeforeUnfilteredFallbackWhenOutsideTopN() {
+        // Measures 1..10 hold 10 CRITICAL harmony issues, filling the default Top-10 cap
+        val top10Criticals = (1..10).map { m ->
+            makeIssue(
+                id = "crit-m%02d".format(m),
+                category = IssueCategory.HARMONY,
+                severity = IssueSeverity.CRITICAL,
+                measureNumber = m,
+                deviationCents = -45.0
+            )
+        }
+        // Measure 15 sits outside Top-10 and contains a resolved earlier issue + an unresolved later issue
+        val m15Resolved = makeIssue(
+            id = "m15-resolved",
+            category = IssueCategory.HARMONY,
+            severity = IssueSeverity.WARNING,
+            measureNumber = 15,
+            beatInMeasure = 0.0,
+            deviationCents = -25.0
+        )
+        val m15Unresolved = makeIssue(
+            id = "m15-unresolved",
+            category = IssueCategory.HARMONY,
+            severity = IssueSeverity.WARNING,
+            measureNumber = 15,
+            beatInMeasure = 1.0,
+            deviationCents = -22.0
+        )
+        val allIssues = top10Criticals + listOf(m15Resolved, m15Unresolved)
+
+        // Active filter unresolvedOnly = true with default Top-10 must still pick m15-unresolved
+        val selected = selectPreferredIssueForMeasure(
+            issues = allIssues,
+            measureNumber = 15,
+            filterState = FeedbackFilterState(unresolvedOnly = true),
+            resolvedIssueIds = setOf("m15-resolved")
+        )
+        assertEquals("m15-unresolved", selected?.id)
+
+        // When BOTH issues in measure 15 are resolved, falls back deterministically to earliest unfiltered (m15-resolved)
+        val fallback = selectPreferredIssueForMeasure(
+            issues = allIssues,
+            measureNumber = 15,
+            filterState = FeedbackFilterState(unresolvedOnly = true),
+            resolvedIssueIds = setOf("m15-resolved", "m15-unresolved")
+        )
+        assertEquals("m15-resolved", fallback?.id)
     }
 }

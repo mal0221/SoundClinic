@@ -35,28 +35,45 @@ object ClinicFormatters {
         denominator: Int = 4
     ): String {
         if (!beatInMeasure.isFinite()) return "--"
-        val safeNumerator = if (numerator > 0) numerator else 4
-        val safeDenominator = if (denominator > 0) denominator else 4
+        val safeNumerator = if (numerator > 0) numerator.coerceIn(1, 64) else 4
+        val safeDenominator = if (denominator > 0) denominator.coerceIn(1, 32) else 4
         val safeBeat = beatInMeasure.coerceAtLeast(0.0)
-        val oneBasedBeat = safeBeat + 1.0
 
-        // 1. Within 0.12 beats of an integer beat k (1..numerator) -> "k/N拍目"
-        val nearestIntBeat = oneBasedBeat.roundToInt()
-        if (nearestIntBeat in 1..safeNumerator && abs(oneBasedBeat - nearestIntBeat) <= 0.12) {
-            return "${nearestIntBeat}/${safeNumerator}拍目"
+        // Convert quarter-note-based beatInMeasure into denominator-based meter beats
+        val meterBeat = safeBeat * (safeDenominator / 4.0)
+        val oneBasedMeterBeat = meterBeat + 1.0
+
+        // 1. Within 0.12 meter beats of an integer beat k (1..safeNumerator) -> "k/N拍目"
+        if (oneBasedMeterBeat <= safeNumerator + 0.12) {
+            val nearestIntBeat = oneBasedMeterBeat.roundToInt()
+            if (nearestIntBeat in 1..safeNumerator && abs(oneBasedMeterBeat - nearestIntBeat) <= 0.12) {
+                return "${nearestIntBeat}/${safeNumerator}拍目"
+            }
         }
 
-        // 2. Within 0.12 beats of a half-beat k + 0.5 -> "k.5/N拍目"
-        val halfBaseBeat = (oneBasedBeat - 0.5).roundToInt()
-        if (halfBaseBeat in 1..safeNumerator && abs(oneBasedBeat - (halfBaseBeat + 0.5)) <= 0.12) {
-            return "${halfBaseBeat}.5/${safeNumerator}拍目"
+        // 2. For quarter/half/whole-note beat meters (denominator <= 4),
+        //    within 0.12 meter beats of a half-beat k + 0.5 -> "k.5/N拍目"
+        if (safeDenominator <= 4 && oneBasedMeterBeat <= safeNumerator + 0.62) {
+            val halfBaseBeat = (oneBasedMeterBeat - 0.5).roundToInt()
+            if (halfBaseBeat in 1..safeNumerator && abs(oneBasedMeterBeat - (halfBaseBeat + 0.5)) <= 0.12) {
+                return "${halfBaseBeat}.5/${safeNumerator}拍目"
+            }
         }
 
-        // 3. Otherwise quantize to 16th-note grid
-        val sixteenthsPerBeat = (16 / safeDenominator).coerceAtLeast(2)
-        val totalSixteenths = safeNumerator * sixteenthsPerBeat
-        val idx = ((safeBeat * sixteenthsPerBeat).roundToInt() + 1).coerceIn(1, totalSixteenths)
-        return "${idx}/${totalSixteenths}拍目"
+        // 3. Finer subdivisions: 16th-note grid when denominator <= 16, else safe double-subdivision
+        return if (safeDenominator <= 16) {
+            val totalSixteenths = ((safeNumerator * 16) / safeDenominator).coerceAtLeast(safeNumerator)
+            val idx = (safeBeat * 4.0)
+                .coerceIn(0.0, (totalSixteenths - 1).toDouble())
+                .roundToInt() + 1
+            "${idx}/${totalSixteenths}拍目"
+        } else {
+            val totalSub = safeNumerator * 2
+            val idx = (meterBeat * 2.0)
+                .coerceIn(0.0, (totalSub - 1).toDouble())
+                .roundToInt() + 1
+            "${idx}/${totalSub}拍目"
+        }
     }
 
     fun formatCents(cents: Double): String {
@@ -216,11 +233,7 @@ object ClinicFormatters {
             return formatPitchShortHumanJa(it)
         }
         issue.deviationMs?.takeIf { it.isFinite() }?.let { return formatMs(it) }
-        val localBpm = issue.localBpm
-        val expectedBpm = issue.expectedBpm
-        if (localBpm != null && expectedBpm != null && localBpm.isFinite() && expectedBpm.isFinite() && localBpm > 0.0) {
-            return formatBpm(localBpm)
-        }
+        issue.localBpm?.takeIf { it.isFinite() && it > 0.0 }?.let { return formatBpm(it) }
         return when (issue.type) {
             IssueType.HARMONY_WRONG_TONE -> "誤音"
             IssueType.HARMONY_MISSING_TONE -> "欠音"

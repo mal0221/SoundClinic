@@ -171,8 +171,12 @@ fun filterIssues(
 
 /**
  * Selects the preferred issue to highlight when tapping [measureNumber]:
- * prefers the first deterministically sorted issue matching [filterState] and [resolvedIssueIds],
- * falling back to the first unfiltered issue in [measureNumber] if none match the active filter.
+ * 1. First prefers the first deterministically sorted issue matching [filterState] (including Top-N)
+ *    and [resolvedIssueIds],
+ * 2. Next prefers the first issue matching active filters WITHOUT the Top-N cap
+ *    (`filterState.copy(maxIssuesPerCategory = null)`) so active filters like `unresolvedOnly`
+ *    still take precedence for measures outside the Top-N cut,
+ * 3. Finally falls back to the chronologically earliest unfiltered issue in [measureNumber].
  */
 fun selectPreferredIssueForMeasure(
     issues: List<ClinicIssue>,
@@ -180,12 +184,26 @@ fun selectPreferredIssueForMeasure(
     filterState: FeedbackFilterState,
     resolvedIssueIds: Set<String> = emptySet()
 ): ClinicIssue? {
-    val filteredMatch = filterIssues(
+    val topNMatch = filterIssues(
         issues = issues,
         filterState = filterState,
         resolvedIssueIds = resolvedIssueIds
     ).firstOrNull { it.measureNumber == measureNumber }
-    return filteredMatch ?: issues.firstOrNull { it.measureNumber == measureNumber }
+    if (topNMatch != null) return topNMatch
+
+    if (filterState.maxIssuesPerCategory != null) {
+        val activeFilterMatch = filterIssues(
+            issues = issues,
+            filterState = filterState.copy(maxIssuesPerCategory = null),
+            resolvedIssueIds = resolvedIssueIds
+        ).firstOrNull { it.measureNumber == measureNumber }
+        if (activeFilterMatch != null) return activeFilterMatch
+    }
+
+    return issues
+        .asSequence()
+        .filter { it.measureNumber == measureNumber }
+        .minWithOrNull(CHRONOLOGICAL_ISSUE_COMPARATOR)
 }
 
 /**

@@ -132,6 +132,64 @@ class PianoRollAndPitchGaugeTest {
         assertTrue(PianoRollGeometry.isPitchDeviating(flatDeviating, notes, toleranceCents = 20f))
         assertFalse(PianoRollGeometry.isPitchDeviating(unvoiced, notes, toleranceCents = 20f))
         assertFalse(PianoRollGeometry.isPitchDeviating(duringRest, notes, toleranceCents = 20f))
+
+        // NaN or low confidence is never treated as a pitch deviation
+        val nanConf = PianoRollContourPoint(scoreSec = 0.5, rms = 0.6f, dominantMidi = 66.0f, confidence = Float.NaN)
+        val lowConf = PianoRollContourPoint(scoreSec = 0.5, rms = 0.6f, dominantMidi = 66.0f, confidence = 0.05f)
+        assertFalse(PianoRollGeometry.isPitchDeviating(nanConf, notes, toleranceCents = 20f))
+        assertFalse(PianoRollGeometry.isPitchDeviating(lowConf, notes, toleranceCents = 20f))
+    }
+
+    @Test
+    fun pianoRollGeometry_precomputeContourSamplesAndBinarySearchSlicingWorkAccurately() {
+        val score = sampleScore()
+        val layout = PianoRollGeometry.computeLayout(score, baseBeatWidthPx = 50f, leftPaddingPx = 10f)
+
+        val rawPoints = listOf(
+            // Deliberately unsorted + includes NaN scoreSec and NaN confidence
+            PianoRollContourPoint(scoreSec = 2.5, rms = 0.7f, dominantMidi = 67.35f, confidence = 0.9f), // m.2, deviating from G4 (67)
+            PianoRollContourPoint(scoreSec = 0.5, rms = 0.5f, dominantMidi = 64.10f, confidence = 0.85f), // m.1, in-tune E4 (64)
+            PianoRollContourPoint(scoreSec = 0.8, rms = 0.4f, dominantMidi = 66.0f, confidence = Float.NaN), // m.1, NaN conf -> ignored
+            PianoRollContourPoint(scoreSec = Double.NaN, rms = 0.9f, dominantMidi = 60f, confidence = 0.9f), // dropped
+            PianoRollContourPoint(scoreSec = 4.0, rms = 0.2f, dominantMidi = 65.0f, confidence = 0.8f) // m.3, rest -> not deviating
+        )
+
+        val precomputed = PianoRollGeometry.precomputeContourSamples(score, rawPoints, toleranceCents = 20f)
+        assertEquals(4, precomputed.size)
+        assertEquals(listOf(0.5, 0.8, 2.5, 4.0), precomputed.map { it.point.scoreSec })
+
+        // t=0.5: m.1, expected E4 (64), not deviating
+        assertEquals(1, precomputed[0].measureNumber)
+        assertEquals(64f, precomputed[0].expectedMidi!!, 0.01f)
+        assertFalse(precomputed[0].isDeviating)
+
+        // t=0.8: NaN confidence -> unvoiced, expectedMidi null, not deviating
+        assertEquals(1, precomputed[1].measureNumber)
+        assertNull(precomputed[1].expectedMidi)
+        assertFalse(precomputed[1].isDeviating)
+
+        // t=2.5: m.2, expected G4 (67), deviating (+35¢)
+        assertEquals(2, precomputed[2].measureNumber)
+        assertEquals(67f, precomputed[2].expectedMidi!!, 0.01f)
+        assertTrue(precomputed[2].isDeviating)
+
+        // t=4.0: m.3, rest -> no active note
+        assertEquals(3, precomputed[3].measureNumber)
+        assertNull(precomputed[3].expectedMidi)
+        assertFalse(precomputed[3].isDeviating)
+
+        // Binary-search inverse mapping xToScoreSec matches scoreSecToX
+        val x25 = PianoRollGeometry.scoreSecToX(layout, 2.5)!!
+        assertEquals(2.5, PianoRollGeometry.xToScoreSec(layout, x25)!!, 1e-4)
+
+        // Visible span range slicing (only measure 2 spans 210..310)
+        val visSpans = PianoRollGeometry.findVisibleSpanRange(layout, visibleLeftPx = 220f, visibleRightPx = 290f)
+        assertEquals(1..1, visSpans)
+
+        // Visible contour slicing for [0.7, 2.6] selects indices 1..2 (0.8 and 2.5)
+        val visContour = PianoRollGeometry.findVisibleContourRange(precomputed, minSec = 0.7, maxSec = 2.6)
+        assertEquals(1..2, visContour)
+        assertTrue(PianoRollGeometry.findVisibleContourRange(precomputed, minSec = 10.0, maxSec = 12.0).isEmpty())
     }
 
     @Test

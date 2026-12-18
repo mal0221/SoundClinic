@@ -71,17 +71,28 @@ class ClinicFormattersTest {
         assertEquals("4/16拍目", ClinicFormatters.formatBeat(0.75, numerator = 4, denominator = 4))
         assertEquals("16/16拍目", ClinicFormatters.formatBeat(3.98, numerator = 4, denominator = 4))
 
-        // Compound / eighth-note meter (6/8 -> 2 sixteenths per beat = 12 total)
+        // Compound / eighth-note meter (6/8: quarter-note beatsPerMeasure = 3.0 -> 6 eighth beats)
         assertEquals("1/6拍目", ClinicFormatters.formatBeat(0.0, numerator = 6, denominator = 8))
-        assertEquals("4.5/6拍目", ClinicFormatters.formatBeat(3.5, numerator = 6, denominator = 8))
-        assertEquals("2/12拍目", ClinicFormatters.formatBeat(0.25, numerator = 6, denominator = 8))
+        assertEquals("4/6拍目", ClinicFormatters.formatBeat(1.5, numerator = 6, denominator = 8))
+        assertEquals("8/12拍目", ClinicFormatters.formatBeat(1.75, numerator = 6, denominator = 8))
 
-        // Guard non-finite, negative, and invalid meter inputs safely
+        // Cut time / half-note meter (2/2: quarter-note beatsPerMeasure = 4.0 -> 2 half beats)
+        assertEquals("2/2拍目", ClinicFormatters.formatBeat(2.0, numerator = 2, denominator = 2))
+        assertEquals("1.5/2拍目", ClinicFormatters.formatBeat(1.0, numerator = 2, denominator = 2))
+
+        // 16th-note meter (7/16: 0.25 quarter-beat = 1 sixteenth-beat -> 2/7拍目)
+        assertEquals("1/7拍目", ClinicFormatters.formatBeat(0.0, numerator = 7, denominator = 16))
+        assertEquals("2/7拍目", ClinicFormatters.formatBeat(0.25, numerator = 7, denominator = 16))
+
+        // Guard non-finite, negative, huge finite values, huge numerators, and denominator > 16 safely
         assertEquals("--", ClinicFormatters.formatBeat(Double.NaN))
         assertEquals("--", ClinicFormatters.formatBeat(Double.POSITIVE_INFINITY))
         assertEquals("--", ClinicFormatters.formatBeat(Double.NEGATIVE_INFINITY))
         assertEquals("1/4拍目", ClinicFormatters.formatBeat(-0.25))
         assertEquals("1/4拍目", ClinicFormatters.formatBeat(0.0, numerator = 0, denominator = 0))
+        assertEquals("16/16拍目", ClinicFormatters.formatBeat(1e10, numerator = 4, denominator = 4))
+        assertEquals("1/64拍目", ClinicFormatters.formatBeat(0.0, numerator = Int.MAX_VALUE, denominator = 4))
+        assertEquals("128/128拍目", ClinicFormatters.formatBeat(1e10, numerator = Int.MAX_VALUE, denominator = 32))
     }
 
     @Test
@@ -160,6 +171,18 @@ class ClinicFormattersTest {
                     type = IssueType.RHYTHM_RUSHING,
                     localBpm = 128.0,
                     expectedBpm = 120.0
+                )
+            )
+        )
+        // localBpm alone (e.g. audio-only mode where expectedBpm == null) still renders BPM
+        assertEquals(
+            "114 BPM",
+            ClinicFormatters.issueShortMetric(
+                issue(
+                    category = IssueCategory.RHYTHM,
+                    type = IssueType.RHYTHM_DRAGGING,
+                    localBpm = 114.0,
+                    expectedBpm = null
                 )
             )
         )

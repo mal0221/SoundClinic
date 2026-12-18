@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -25,9 +24,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -40,6 +41,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -50,13 +52,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.soundclinic.app.ui.state.ClinicFormatters
 import com.soundclinic.app.ui.theme.SwissColors
-import com.soundclinic.app.ui.theme.tabular
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueSeverity
 import com.soundclinic.model.IssueType
 import com.soundclinic.model.MusicTheoryUtil
 import com.soundclinic.model.NoteEvent
 import com.soundclinic.model.ScoreDocument
+import java.util.PriorityQueue
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -71,6 +73,17 @@ data class PianoRollContourPoint(
     val rms: Float,              // 0f..1f normalized waveform envelope
     val dominantMidi: Float?,    // null if silent/unvoiced
     val confidence: Float        // 0f..1f
+)
+
+/**
+ * Pre-indexed contour point with its nearest active expected MIDI pitch, deviation flag,
+ * and containing measure number computed once in `O((N + M) log N)` off the draw loop.
+ */
+data class PrecomputedContourSample(
+    val point: PianoRollContourPoint,
+    val expectedMidi: Float?,
+    val isDeviating: Boolean,
+    val measureNumber: Int?
 )
 
 /**
@@ -125,8 +138,9 @@ data class PianoRollLayout(
 }
 
 /**
- * Pure deterministic geometry, pitch-deviation classification, hit-testing, and auto-scroll
- * calculations for [PianoRollCanvas]. Kept free of Android framework types for JVM unit tests.
+ * Pure deterministic geometry, sweep-line contour pre-indexing, binary-search viewport slicing,
+ * pitch-deviation classification, hit-testing, and auto-scroll calculations for [PianoRollCanvas].
+ * Kept free of Android framework types for JVM unit tests.
  */
 object PianoRollGeometry {
 
@@ -136,6 +150,7 @@ object PianoRollGeometry {
     const val DEFAULT_MAX_MIDI = 72
     const val ABSOLUTE_MIN_MIDI = 21
     const val ABSOLUTE_MAX_MIDI = 108
+    const val MIN_CONTOUR_CONFIDENCE = 0.12f
 
     private val BLACK_KEY_PITCH_CLASSES = booleanArrayOf(
         false, true, false, true, false, false, true, false, true, false, true, false
@@ -231,8 +246,9 @@ object PianoRollGeometry {
 
         val minMeasureWidth = 56f * safeZoom
         var cursorX = safeLeft
-        val spans = ArrayList<PianoRollMeasureSpan>(score.measures.size)
-        for (measure in score.measures) {
+        val sortedMeasures = score.measures.sortedBy { it.startSec }
+        val spans = ArrayList<PianoRollMeasureSpan>(sortedMeasures.size)
+        for (measure in sortedMeasures) {
             val beats = measure.timeSignature.beatsPerMeasure.coerceAtLeast(0.5)
             val width = (beats.toFloat() * safeBeatWidth).coerceAtLeast(minMeasureWidth)
             spans.add(
@@ -271,26 +287,236 @@ object PianoRollGeometry {
     }
 
     /**
-     * Maps a score timestamp in seconds onto horizontal canvas X coordinate.
-     * Returns `null` when [scoreSec] is non-finite or the layout has no measures.
+     * Precomputes `(expectedMidi, isDeviating, measureNumber)` for every finite contour point
+     * using a sweep-line min-heap over `score.notes` in `O((N + M) log N + M log M)` time,
+     * eliminating per-frame `O(N * M)` scans during Compose drawing.
+     */
+    fun precomputeContourSamples(
+        score: ScoreDocument,
+        contourPoints: List<PianoRollContourPoint>,
+        toleranceCents: Float = 20f
+    ): List<PrecomputedContourSample> {
+        if (contourPoints.isEmpty()) return emptyList()
+        val safeTol = (if (toleranceCents.isFinite()) toleranceCents else 20f).coerceAtLeast(0f)
+
+        val sortedPoints = contourPoints
+            .filter { it.scoreSec.isFinite() }
+            .sortedBy { it.scoreSec }
+        if (sortedPoints.isEmpty()) return emptyList()
+
+        val sortedNotes = score.notes.sortedBy { it.startSec }
+        val sortedMeasures = score.measures.sortedBy { it.startSec }
+
+        val activeNotes = PriorityQueue<NoteEvent>(compareBy { it.startSec + it.durationSec })
+        var noteIdx = 0
+        var measureIdx = 0
+        val result = ArrayList<PrecomputedContourSample>(sortedPoints.size)
+
+        for (pt in sortedPoints) {
+            val sec = pt.scoreSec
+
+            // Advance active note sweep-line
+            while (noteIdx < sortedNotes.size && sortedNotes[noteIdx].startSec <= sec) {
+                val n = sortedNotes[noteIdx]
+                if (n.startSec + n.durationSec >= sec) {
+                    activeNotes.add(n)
+                }
+                noteIdx++
+            }
+            while (activeNotes.isNotEmpty() && (activeNotes.peek()!!.startSec + activeNotes.peek()!!.durationSec) < sec) {
+                activeNotes.poll()
+            }
+
+            // Advance measure pointer in O(1) amortized
+            while (measureIdx + 1 < sortedMeasures.size &&
+                sec >= sortedMeasures[measureIdx].startSec + sortedMeasures[measureIdx].durationSec
+            ) {
+                measureIdx++
+            }
+            val measureNumber = sortedMeasures.getOrNull(measureIdx)?.let { m ->
+                if (sec in m.startSec..(m.startSec + m.durationSec)) m.number else null
+            }
+
+            val dom = pt.dominantMidi
+            val isVoiced = dom != null && dom.isFinite() &&
+                pt.confidence.isFinite() && pt.confidence >= MIN_CONTOUR_CONFIDENCE
+
+            var expectedMidi: Float? = null
+            var isDeviating = false
+            if (isVoiced && activeNotes.isNotEmpty()) {
+                var bestMidi = 0f
+                var bestDist = Float.MAX_VALUE
+                for (note in activeNotes) {
+                    val dist = abs(dom!! - note.midiPitch.toFloat())
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        bestMidi = note.midiPitch.toFloat()
+                    }
+                }
+                if (bestDist < Float.MAX_VALUE) {
+                    expectedMidi = bestMidi
+                    isDeviating = (bestDist * 100f) > safeTol
+                }
+            }
+
+            result.add(
+                PrecomputedContourSample(
+                    point = pt,
+                    expectedMidi = expectedMidi,
+                    isDeviating = isDeviating,
+                    measureNumber = measureNumber
+                )
+            )
+        }
+        return result
+    }
+
+    /**
+     * Maps a score timestamp in seconds onto horizontal canvas X coordinate in `O(log K)`
+     * using binary search over [PianoRollLayout.measureSpans].
      */
     fun scoreSecToX(layout: PianoRollLayout, scoreSec: Double): Float? {
         if (!scoreSec.isFinite() || layout.measureSpans.isEmpty()) return null
-        val first = layout.measureSpans.first()
+        val spans = layout.measureSpans
+        val first = spans.first()
         if (scoreSec <= first.startSec) return first.startX
+        val last = spans.last()
+        if (scoreSec >= last.startSec + last.durationSec) return last.endX
 
-        for (span in layout.measureSpans) {
-            val spanEndSec = span.startSec + span.durationSec
-            if (scoreSec <= spanEndSec) {
-                val frac = if (span.durationSec > 0.0) {
-                    ((scoreSec - span.startSec) / span.durationSec).coerceIn(0.0, 1.0)
-                } else {
-                    0.0
-                }
-                return span.startX + (span.width * frac.toFloat())
+        var lo = 0
+        var hi = spans.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (spans[mid].startSec <= scoreSec) {
+                lo = mid
+            } else {
+                hi = mid - 1
             }
         }
-        return layout.measureSpans.last().endX
+        val span = spans[lo]
+        val frac = if (span.durationSec > 0.0) {
+            ((scoreSec - span.startSec) / span.durationSec).coerceIn(0.0, 1.0)
+        } else {
+            0.0
+        }
+        return span.startX + (span.width * frac.toFloat())
+    }
+
+    /**
+     * Inverse mapping from canvas X coordinate to score time in seconds (`O(log K)` binary search).
+     */
+    fun xToScoreSec(layout: PianoRollLayout, x: Float): Double? {
+        if (!x.isFinite() || layout.measureSpans.isEmpty()) return null
+        val spans = layout.measureSpans
+        val first = spans.first()
+        if (x <= first.startX) return first.startSec
+        val last = spans.last()
+        if (x >= last.endX) return last.startSec + last.durationSec
+
+        var lo = 0
+        var hi = spans.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (spans[mid].startX <= x) {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        val span = spans[lo]
+        val frac = if (span.width > 0f) {
+            ((x - span.startX) / span.width).coerceIn(0f, 1f).toDouble()
+        } else {
+            0.0
+        }
+        return span.startSec + span.durationSec * frac
+    }
+
+    /**
+     * Returns the index range inside [PianoRollLayout.measureSpans] overlapping `[visibleLeftPx, visibleRightPx]`
+     * in `O(log K)` via binary search, or [IntRange.EMPTY] if none overlap.
+     */
+    fun findVisibleSpanRange(
+        layout: PianoRollLayout,
+        visibleLeftPx: Float,
+        visibleRightPx: Float
+    ): IntRange {
+        val spans = layout.measureSpans
+        if (spans.isEmpty() || !visibleLeftPx.isFinite() || !visibleRightPx.isFinite()) {
+            return IntRange.EMPTY
+        }
+        if (visibleRightPx < spans.first().startX || visibleLeftPx > spans.last().endX) {
+            return IntRange.EMPTY
+        }
+
+        // First span with endX >= visibleLeftPx
+        var lo = 0
+        var hi = spans.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (spans[mid].endX < visibleLeftPx) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        val firstIdx = lo
+
+        // Last span with startX <= visibleRightPx
+        lo = firstIdx
+        hi = spans.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (spans[mid].startX <= visibleRightPx) {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        val lastIdx = lo
+        return if (firstIdx <= lastIdx) firstIdx..lastIdx else IntRange.EMPTY
+    }
+
+    /**
+     * Binary-searches the sorted [samples] list for the index range whose `point.scoreSec`
+     * falls within `[minSec, maxSec]` (`O(log M)`).
+     */
+    fun findVisibleContourRange(
+        samples: List<PrecomputedContourSample>,
+        minSec: Double,
+        maxSec: Double
+    ): IntRange {
+        if (samples.isEmpty() || !minSec.isFinite() || !maxSec.isFinite() || maxSec < minSec) {
+            return IntRange.EMPTY
+        }
+        if (maxSec < samples.first().point.scoreSec || minSec > samples.last().point.scoreSec) {
+            return IntRange.EMPTY
+        }
+
+        var lo = 0
+        var hi = samples.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (samples[mid].point.scoreSec < minSec) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        val firstIdx = lo
+
+        lo = firstIdx
+        hi = samples.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (samples[mid].point.scoreSec <= maxSec) {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        val lastIdx = lo
+        return if (firstIdx <= lastIdx) firstIdx..lastIdx else IntRange.EMPTY
     }
 
     /**
@@ -363,6 +589,9 @@ object PianoRollGeometry {
     ): Boolean {
         val dom = contourPoint.dominantMidi ?: return false
         if (!dom.isFinite() || !toleranceCents.isFinite()) return false
+        if (!contourPoint.confidence.isFinite() || contourPoint.confidence < MIN_CONTOUR_CONFIDENCE) {
+            return false
+        }
         val expectedMidi = nearestExpectedMidi(contourPoint, expectedNotes) ?: return false
         val diffCents = abs(dom - expectedMidi.toFloat()) * 100f
         return diffCents > toleranceCents.coerceAtLeast(0f)
@@ -387,16 +616,26 @@ object PianoRollGeometry {
     }
 
     /**
-     * Maps a tap X coordinate onto the containing measure number, or `null` if outside spans.
+     * Maps a tap X coordinate onto the containing measure number in `O(log K)` binary search,
+     * or `null` if outside measure spans.
      */
     fun hitTestMeasure(layout: PianoRollLayout, x: Float): Int? {
         if (!x.isFinite() || layout.measureSpans.isEmpty()) return null
-        for (span in layout.measureSpans) {
-            if (x >= span.startX && x <= span.endX) {
-                return span.measureNumber
+        val spans = layout.measureSpans
+        if (x < spans.first().startX || x > spans.last().endX) return null
+
+        var lo = 0
+        var hi = spans.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (spans[mid].startX <= x) {
+                lo = mid
+            } else {
+                hi = mid - 1
             }
         }
-        return null
+        val span = spans[lo]
+        return if (x >= span.startX && x <= span.endX) span.measureNumber else null
     }
 
     /**
@@ -496,6 +735,11 @@ fun PianoRollCanvas(
     val verticalScroll = rememberScrollState()
     val scrollScope = rememberCoroutineScope()
 
+    val currentZoom by rememberUpdatedState(zoomLevel)
+    val currentOnZoomChange by rememberUpdatedState(onZoomChange)
+    val currentOnSelectMeasure by rememberUpdatedState(onSelectMeasure)
+    val currentOnSelectIssue by rememberUpdatedState(onSelectIssue)
+
     var viewportWidthPx by remember { mutableIntStateOf(0) }
     var lastAutoScrollTarget by remember { mutableStateOf<Int?>(null) }
 
@@ -516,15 +760,58 @@ fun PianoRollCanvas(
         }
     }
 
-    val partsById = remember(score) { score.parts.associateBy { it.id } }
     val notesByMeasure = remember(score) { score.notes.groupBy { it.measureNumber } }
     val issueMeasureSet = remember(issues) { issues.map { it.measureNumber }.toSet() }
-    val sortedContour = remember(contourPoints) {
-        contourPoints.filter { it.scoreSec.isFinite() }.sortedBy { it.scoreSec }
+    val precomputedContour = remember(score, contourPoints) {
+        PianoRollGeometry.precomputeContourSamples(score, contourPoints, toleranceCents = 20f)
+    }
+
+    // Pre-measured TextLayoutResult caches so draw frames perform zero part-tag / piano-key allocations
+    val noteTagStyle = remember {
+        TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 8.sp,
+            color = SwissColors.InkSecondary
+        )
+    }
+    val partTagLayouts = remember(score.parts, textMeasurer, noteTagStyle) {
+        score.parts.mapNotNull { part ->
+            val shortName = part.shortName.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            part.id to textMeasurer.measure(shortName, noteTagStyle)
+        }.toMap()
+    }
+    val cKeyStyle = remember {
+        TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.5.sp,
+            color = SwissColors.Ink,
+            fontFeatureSettings = "tnum"
+        )
+    }
+    val fKeyStyle = remember {
+        TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Medium,
+            fontSize = 8.5.sp,
+            color = SwissColors.InkSecondary,
+            fontFeatureSettings = "tnum"
+        )
+    }
+    val pianoKeyLayouts = remember(layout.minMidi, layout.maxMidi, textMeasurer, cKeyStyle, fKeyStyle) {
+        buildMap<Int, TextLayoutResult> {
+            for (midi in layout.minMidi..layout.maxMidi) {
+                if (PianoRollGeometry.shouldLabelPianoKey(midi)) {
+                    val isC = ((midi % 12) + 12) % 12 == 0
+                    put(midi, textMeasurer.measure(MusicTheoryUtil.midiToNoteName(midi), if (isC) cKeyStyle else fKeyStyle))
+                }
+            }
+        }
     }
 
     // Gently bring selected measure into view when not playing
-    LaunchedEffect(selectedMeasureNumber, zoomLevel) {
+    LaunchedEffect(selectedMeasureNumber, zoomLevel, viewportWidthPx, layout) {
         if (isPlaying) return@LaunchedEffect
         val targetMeasure = selectedMeasureNumber ?: return@LaunchedEffect
         if (viewportWidthPx <= 0) return@LaunchedEffect
@@ -537,7 +824,7 @@ fun PianoRollCanvas(
     }
 
     // Auto-scroll horizontally to keep active playhead around ~30% from the left edge
-    LaunchedEffect(isPlaying, playheadScoreSec, zoomLevel) {
+    LaunchedEffect(isPlaying, playheadScoreSec, zoomLevel, viewportWidthPx, layout) {
         if (!isPlaying) {
             lastAutoScrollTarget = null
             return@LaunchedEffect
@@ -580,7 +867,7 @@ fun PianoRollCanvas(
             .background(SwissColors.White)
             .border(1.dp, SwissColors.Hairline)
     ) {
-        // Fixed left piano-key rail (48.dp) synced vertically with the pitch grid
+        // Fixed left piano-key rail (48.dp) with exact pixel vertical alignment to the right canvas
         Column(
             modifier = Modifier
                 .width(railWidth)
@@ -592,12 +879,21 @@ fun PianoRollCanvas(
                     .fillMaxSize()
                     .verticalScroll(verticalScroll)
             ) {
-                // Top-left header cell aligned to measure header band
+                // Top-left header cell aligned to measure header band (hairline drawn inside bounds)
                 Box(
                     modifier = Modifier
                         .width(railWidth)
                         .height(headerHeightDp)
-                        .background(SwissColors.NeutralSurface),
+                        .background(SwissColors.NeutralSurface)
+                        .drawBehind {
+                            val strokeW = 1.dp.toPx()
+                            drawLine(
+                                color = SwissColors.Hairline,
+                                start = Offset(0f, size.height - strokeW * 0.5f),
+                                end = Offset(size.width, size.height - strokeW * 0.5f),
+                                strokeWidth = strokeW
+                            )
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -607,12 +903,6 @@ fun PianoRollCanvas(
                         maxLines = 1
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .width(railWidth)
-                        .height(1.dp)
-                        .background(SwissColors.Hairline)
-                )
 
                 // Semitone piano-key rows
                 Canvas(
@@ -622,22 +912,25 @@ fun PianoRollCanvas(
                 ) {
                     drawPianoKeyRail(
                         layout = layout,
-                        textMeasurer = textMeasurer
+                        pianoKeyLayouts = pianoKeyLayouts
                     )
                 }
 
-                // Bottom waveform rail label cell
-                Box(
-                    modifier = Modifier
-                        .width(railWidth)
-                        .height(1.dp)
-                        .background(SwissColors.Hairline)
-                )
+                // Bottom waveform rail label cell (top hairline drawn inside bounds for 0px drift)
                 Box(
                     modifier = Modifier
                         .width(railWidth)
                         .height(waveformHeightDp)
-                        .background(SwissColors.NeutralSurface),
+                        .background(SwissColors.NeutralSurface)
+                        .drawBehind {
+                            val strokeW = 1.dp.toPx()
+                            drawLine(
+                                color = SwissColors.Hairline,
+                                start = Offset(0f, strokeW * 0.5f),
+                                end = Offset(size.width, strokeW * 0.5f),
+                                strokeWidth = strokeW
+                            )
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -659,20 +952,18 @@ fun PianoRollCanvas(
         )
 
         // Horizontally & vertically scrollable time-pitch-waveform canvas
-        val transformModifier = if (onZoomChange != null) {
-            Modifier.pointerInput(zoomLevel, onZoomChange) {
-                detectTransformGestures { _, _, gestureZoom, _ ->
-                    if (gestureZoom.isFinite() && abs(gestureZoom - 1f) > 0.01f) {
-                        val next = (zoomLevel * gestureZoom).coerceIn(
-                            PianoRollGeometry.MIN_ZOOM,
-                            PianoRollGeometry.MAX_ZOOM
-                        )
-                        onZoomChange(next)
-                    }
+        val zoomEnabled = onZoomChange != null
+        val transformModifier = Modifier.pointerInput(zoomEnabled) {
+            if (!zoomEnabled) return@pointerInput
+            detectTransformGestures { _, _, gestureZoom, _ ->
+                if (gestureZoom.isFinite() && abs(gestureZoom - 1f) > 0.01f) {
+                    val next = (currentZoom * gestureZoom).coerceIn(
+                        PianoRollGeometry.MIN_ZOOM,
+                        PianoRollGeometry.MAX_ZOOM
+                    )
+                    currentOnZoomChange?.invoke(next)
                 }
             }
-        } else {
-            Modifier
         }
 
         Box(
@@ -700,11 +991,11 @@ fun PianoRollCanvas(
                                 hitRadiusPx = 28.dp.toPx()
                             )
                             if (hitIssue != null) {
-                                onSelectIssue(hitIssue)
+                                currentOnSelectIssue(hitIssue)
                             } else {
                                 val hitMeasure = PianoRollGeometry.hitTestMeasure(layout, offset.x)
                                 if (hitMeasure != null) {
-                                    onSelectMeasure(hitMeasure)
+                                    currentOnSelectMeasure(hitMeasure)
                                 }
                             }
                         }
@@ -716,12 +1007,11 @@ fun PianoRollCanvas(
 
                 drawPianoRollContent(
                     layout = layout,
-                    score = score,
-                    partsById = partsById,
+                    partTagLayouts = partTagLayouts,
                     notesByMeasure = notesByMeasure,
                     issues = issues,
                     issueMeasureSet = issueMeasureSet,
-                    contourPoints = sortedContour,
+                    precomputedContour = precomputedContour,
                     selectedMeasureNumber = selectedMeasureNumber,
                     selectedIssueId = selectedIssueId,
                     loopRange = loopRange,
@@ -738,25 +1028,11 @@ fun PianoRollCanvas(
 
 private fun DrawScope.drawPianoKeyRail(
     layout: PianoRollLayout,
-    textMeasurer: TextMeasurer
+    pianoKeyLayouts: Map<Int, TextLayoutResult>
 ) {
     val rowH = layout.semitoneRowHeightPx
     val hairline = 1.dp.toPx()
     val blackKeyFill = Color(0xFFEBEBF0)
-    val cLabelStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 9.5.sp,
-        color = SwissColors.Ink,
-        fontFeatureSettings = "tnum"
-    )
-    val fLabelStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 8.5.sp,
-        color = SwissColors.InkSecondary,
-        fontFeatureSettings = "tnum"
-    )
 
     for (midi in layout.minMidi..layout.maxMidi) {
         val topY = (layout.maxMidi - midi) * rowH
@@ -790,9 +1066,8 @@ private fun DrawScope.drawPianoKeyRail(
             strokeWidth = if (isC) hairline else hairline * 0.6f
         )
 
-        if (PianoRollGeometry.shouldLabelPianoKey(midi)) {
-            val label = MusicTheoryUtil.midiToNoteName(midi)
-            val measured = textMeasurer.measure(label, if (isC) cLabelStyle else fLabelStyle)
+        val measured = pianoKeyLayouts[midi]
+        if (measured != null) {
             val tx = (size.width - measured.size.width - 5.dp.toPx()).coerceAtLeast(2.dp.toPx())
             val ty = topY + (rowH - measured.size.height) * 0.5f
             drawText(
@@ -805,12 +1080,11 @@ private fun DrawScope.drawPianoKeyRail(
 
 private fun DrawScope.drawPianoRollContent(
     layout: PianoRollLayout,
-    score: ScoreDocument,
-    partsById: Map<String, com.soundclinic.model.ScorePart>,
+    partTagLayouts: Map<String, TextLayoutResult>,
     notesByMeasure: Map<Int, List<NoteEvent>>,
     issues: List<ClinicIssue>,
     issueMeasureSet: Set<Int>,
-    contourPoints: List<PianoRollContourPoint>,
+    precomputedContour: List<PrecomputedContourSample>,
     selectedMeasureNumber: Int?,
     selectedIssueId: String?,
     loopRange: IntRange?,
@@ -871,7 +1145,7 @@ private fun DrawScope.drawPianoRollContent(
         }
     }
 
-    // 3. Measure header band, measure barlines, beat sub-grid, and selection highlight
+    // 3. Measure header band, measure barlines, beat sub-grid, and selection highlight (O(log K) slice)
     drawRect(
         color = SwissColors.NeutralSurface,
         topLeft = Offset(gridLeft, 0f),
@@ -896,129 +1170,136 @@ private fun DrawScope.drawPianoRollContent(
         color = SwissColors.Ink
     )
 
-    val visibleSpans = layout.measureSpans.filter { span ->
-        span.endX >= visibleLeftPx && span.startX <= visibleRightPx
-    }
+    val visSpanRange = PianoRollGeometry.findVisibleSpanRange(layout, visibleLeftPx, visibleRightPx)
+    if (!visSpanRange.isEmpty()) {
+        for (idx in visSpanRange) {
+            val span = layout.measureSpans[idx]
+            val isSelected = span.measureNumber == selectedMeasureNumber
+            if (isSelected) {
+                drawRect(
+                    color = SwissColors.Ink.copy(alpha = 0.04f),
+                    topLeft = Offset(span.startX, layout.headerHeightPx),
+                    size = Size(span.width, layout.totalHeightPx - layout.headerHeightPx)
+                )
+            }
 
-    for (span in visibleSpans) {
-        val isSelected = span.measureNumber == selectedMeasureNumber
-        if (isSelected) {
-            drawRect(
-                color = SwissColors.Ink.copy(alpha = 0.04f),
-                topLeft = Offset(span.startX, layout.headerHeightPx),
-                size = Size(span.width, layout.totalHeightPx - layout.headerHeightPx)
-            )
-        }
+            // Sub-beat hairline guides
+            val beatCount = span.numerator.coerceAtLeast(1)
+            for (beatIdx in 1 until beatCount) {
+                val bx = span.startX + span.width * (beatIdx.toFloat() / beatCount.toFloat())
+                drawLine(
+                    color = subtleRule,
+                    start = Offset(bx, layout.headerHeightPx),
+                    end = Offset(bx, layout.totalHeightPx),
+                    strokeWidth = hairline * 0.7f
+                )
+            }
 
-        // Sub-beat hairline guides
-        val beatCount = span.numerator.coerceAtLeast(1)
-        for (beatIdx in 1 until beatCount) {
-            val bx = span.startX + span.width * (beatIdx.toFloat() / beatCount.toFloat())
+            // Measure vertical barline
             drawLine(
-                color = subtleRule,
-                start = Offset(bx, layout.headerHeightPx),
-                end = Offset(bx, layout.totalHeightPx),
-                strokeWidth = hairline * 0.7f
+                color = if (isSelected) SwissColors.Ink else SwissColors.Hairline,
+                start = Offset(span.startX, 0f),
+                end = Offset(span.startX, layout.totalHeightPx),
+                strokeWidth = if (isSelected) 1.5.dp.toPx() else hairline
+            )
+
+            // Measure header label ("1小節", "2小節", ...)
+            val label = ClinicFormatters.formatMeasureIndex(span.measureNumber)
+            val measured = textMeasurer.measure(
+                text = label,
+                style = if (isSelected) selectedMeasureLabelStyle else measureLabelStyle
+            )
+            drawText(
+                textLayoutResult = measured,
+                topLeft = Offset(
+                    x = span.startX + 4.dp.toPx(),
+                    y = (layout.headerHeightPx - measured.size.height) * 0.5f
+                )
             )
         }
-
-        // Measure vertical barline
-        drawLine(
-            color = if (isSelected) SwissColors.Ink else SwissColors.Hairline,
-            start = Offset(span.startX, 0f),
-            end = Offset(span.startX, layout.totalHeightPx),
-            strokeWidth = if (isSelected) 1.5.dp.toPx() else hairline
-        )
-
-        // Measure header label ("1小節", "2小節", ...)
-        val label = ClinicFormatters.formatMeasureIndex(span.measureNumber)
-        val measured = textMeasurer.measure(
-            text = label,
-            style = if (isSelected) selectedMeasureLabelStyle else measureLabelStyle
-        )
-        drawText(
-            textLayoutResult = measured,
-            topLeft = Offset(
-                x = span.startX + 4.dp.toPx(),
-                y = (layout.headerHeightPx - measured.size.height) * 0.5f
-            )
-        )
     }
 
-    // 4. Reference Score Note Bars (0.dp corners, neutral fill + hairline ink outline)
-    val noteTagStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 8.sp,
-        color = SwissColors.InkSecondary
-    )
+    // 4. Reference Score Note Bars (visible measures + 1 preceding measure for sustained bars)
     val partTagMinWidthPx = 26.dp.toPx()
     val noteFillDefault = Color(0xFFEFEFF2)
     val noteFillSelectedPart = Color(0xFFE2E2E8)
 
-    for (note in score.notes) {
-        val startX = PianoRollGeometry.scoreSecToX(layout, note.startSec) ?: continue
-        val endSec = note.startSec + note.durationSec
-        val endX = PianoRollGeometry.scoreSecToX(layout, endSec) ?: (startX + 8.dp.toPx())
-        if (endX < visibleLeftPx || startX > visibleRightPx) continue
+    if (!visSpanRange.isEmpty()) {
+        val noteSpanStart = (visSpanRange.first - 1).coerceAtLeast(0)
+        for (idx in noteSpanStart..visSpanRange.last) {
+            val span = layout.measureSpans[idx]
+            val measureNotes = notesByMeasure[span.measureNumber] ?: continue
+            for (note in measureNotes) {
+                val startX = PianoRollGeometry.scoreSecToX(layout, note.startSec) ?: continue
+                val endSec = note.startSec + note.durationSec
+                val endX = PianoRollGeometry.scoreSecToX(layout, endSec) ?: (startX + 8.dp.toPx())
+                if (endX < visibleLeftPx || startX > visibleRightPx) continue
 
-        val barWidth = (endX - startX).coerceAtLeast(3.dp.toPx())
-        val topY = PianoRollGeometry.midiRowTopY(layout, note.midiPitch) + 1.dp.toPx()
-        val barHeight = (layout.semitoneRowHeightPx - 2.dp.toPx()).coerceAtLeast(4.dp.toPx())
+                val barWidth = (endX - startX).coerceAtLeast(3.dp.toPx())
+                val topY = PianoRollGeometry.midiRowTopY(layout, note.midiPitch) + 1.dp.toPx()
+                val barHeight = (layout.semitoneRowHeightPx - 2.dp.toPx()).coerceAtLeast(4.dp.toPx())
 
-        val isFocusedPart = selectedPartId == null || note.partId == selectedPartId
-        val fillColor = when {
-            selectedPartId != null && note.partId == selectedPartId -> noteFillSelectedPart
-            else -> noteFillDefault
-        }
-        val outlineColor = when {
-            !isFocusedPart -> SwissColors.InkMuted.copy(alpha = 0.55f)
-            note.isTieContinuation -> SwissColors.InkSecondary
-            else -> SwissColors.Ink
-        }
+                val isFocusedPart = selectedPartId == null || note.partId == selectedPartId
+                val fillColor = when {
+                    selectedPartId != null && note.partId == selectedPartId -> noteFillSelectedPart
+                    else -> noteFillDefault
+                }
+                val outlineColor = when {
+                    !isFocusedPart -> SwissColors.InkMuted.copy(alpha = 0.55f)
+                    note.isTieContinuation -> SwissColors.InkSecondary
+                    else -> SwissColors.Ink
+                }
 
-        drawRect(
-            color = fillColor,
-            topLeft = Offset(startX, topY),
-            size = Size(barWidth, barHeight)
-        )
-        drawRect(
-            color = outlineColor,
-            topLeft = Offset(startX, topY),
-            size = Size(barWidth, barHeight),
-            style = Stroke(width = hairline)
-        )
+                drawRect(
+                    color = fillColor,
+                    topLeft = Offset(startX, topY),
+                    size = Size(barWidth, barHeight)
+                )
+                drawRect(
+                    color = outlineColor,
+                    topLeft = Offset(startX, topY),
+                    size = Size(barWidth, barHeight),
+                    style = Stroke(width = hairline)
+                )
 
-        if (barWidth >= partTagMinWidthPx) {
-            val shortName = partsById[note.partId]?.shortName?.trim()?.takeIf { it.isNotEmpty() }
-            if (shortName != null) {
-                val tagLayout = textMeasurer.measure(shortName, noteTagStyle)
-                if (tagLayout.size.width + 4.dp.toPx() <= barWidth &&
-                    tagLayout.size.height <= barHeight + 2.dp.toPx()
-                ) {
-                    drawText(
-                        textLayoutResult = tagLayout,
-                        topLeft = Offset(
-                            x = startX + 3.dp.toPx(),
-                            y = topY + (barHeight - tagLayout.size.height) * 0.5f
+                if (barWidth >= partTagMinWidthPx) {
+                    val tagLayout = partTagLayouts[note.partId]
+                    if (tagLayout != null &&
+                        tagLayout.size.width + 4.dp.toPx() <= barWidth &&
+                        tagLayout.size.height <= barHeight + 2.dp.toPx()
+                    ) {
+                        drawText(
+                            textLayoutResult = tagLayout,
+                            topLeft = Offset(
+                                x = startX + 3.dp.toPx(),
+                                y = topY + (barHeight - tagLayout.size.height) * 0.5f
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
     }
 
-    // 5. Real Recording Waveform Envelope Ribbon along lower band
+    // 5 & 6. Visible Contour Slice (O(log M) binary search) for Waveform Ribbon & Pitch Trace
     drawLine(
         color = SwissColors.Hairline,
         start = Offset(gridLeft, layout.waveformTopPx),
         end = Offset(clampedRight, layout.waveformTopPx),
         strokeWidth = hairline
     )
+
+    val visStartSec = PianoRollGeometry.xToScoreSec(layout, (visibleLeftPx - 24f).coerceAtLeast(0f))
+    val visEndSec = PianoRollGeometry.xToScoreSec(layout, visibleRightPx + 24f)
+    val visibleContourRange = if (visStartSec != null && visEndSec != null) {
+        PianoRollGeometry.findVisibleContourRange(precomputedContour, visStartSec, visEndSec)
+    } else {
+        IntRange.EMPTY
+    }
+
     if (layout.waveformBandHeightPx > 2f) {
         val waveMidY = layout.waveformTopPx + layout.waveformBandHeightPx * 0.5f
         val maxHalfAmp = (layout.waveformBandHeightPx * 0.42f).coerceAtLeast(1f)
-        // Subtle center zero-line
         drawLine(
             color = subtleRule,
             start = Offset(gridLeft, waveMidY),
@@ -1027,30 +1308,33 @@ private fun DrawScope.drawPianoRollContent(
         )
 
         val barStroke = 2.dp.toPx()
-        for (pt in contourPoints) {
-            val x = PianoRollGeometry.scoreSecToX(layout, pt.scoreSec) ?: continue
-            if (x < visibleLeftPx || x > visibleRightPx) continue
-            val amp = (if (pt.rms.isFinite()) pt.rms else 0f).coerceIn(0f, 1f)
-            if (amp <= 0.005f) continue
-            val halfH = (amp * maxHalfAmp).coerceAtLeast(1.dp.toPx())
-            val measureAtX = PianoRollGeometry.hitTestMeasure(layout, x)
-            val hasIssueInMeasure = measureAtX != null && measureAtX in issueMeasureSet
-            val waveColor = if (hasIssueInMeasure) {
-                SwissColors.SwissRed.copy(alpha = 0.42f)
-            } else {
-                SwissColors.Ink.copy(alpha = 0.18f)
+        if (!visibleContourRange.isEmpty()) {
+            for (idx in visibleContourRange) {
+                val sample = precomputedContour[idx]
+                val pt = sample.point
+                val x = PianoRollGeometry.scoreSecToX(layout, pt.scoreSec) ?: continue
+                if (x < visibleLeftPx || x > visibleRightPx) continue
+                val amp = (if (pt.rms.isFinite()) pt.rms else 0f).coerceIn(0f, 1f)
+                if (amp <= 0.005f) continue
+                val halfH = (amp * maxHalfAmp).coerceAtLeast(1.dp.toPx())
+                val hasIssueInMeasure = sample.measureNumber != null && sample.measureNumber in issueMeasureSet
+                val waveColor = if (hasIssueInMeasure) {
+                    SwissColors.SwissRed.copy(alpha = 0.42f)
+                } else {
+                    SwissColors.Ink.copy(alpha = 0.18f)
+                }
+                drawLine(
+                    color = waveColor,
+                    start = Offset(x, waveMidY - halfH),
+                    end = Offset(x, waveMidY + halfH),
+                    strokeWidth = barStroke,
+                    cap = StrokeCap.Butt
+                )
             }
-            drawLine(
-                color = waveColor,
-                start = Offset(x, waveMidY - halfH),
-                end = Offset(x, waveMidY + halfH),
-                strokeWidth = barStroke,
-                cap = StrokeCap.Butt
-            )
         }
     }
 
-    // 6. Recorded Pitch Trace & Deviation Connectors over reference notes
+    // 6. Recorded Pitch Trace & Deviation Connectors over reference notes (precomputed O(1)/sample)
     val inkStrokePx = 1.8.dp.toPx()
     val redStrokePx = 2.2.dp.toPx()
     val connectorStrokePx = 0.9.dp.toPx()
@@ -1059,56 +1343,62 @@ private fun DrawScope.drawPianoRollContent(
     var prevX = 0f
     var prevY = 0f
 
-    for (pt in contourPoints) {
-        val domMidi = pt.dominantMidi
-        if (domMidi == null || !domMidi.isFinite() || (pt.confidence.isFinite() && pt.confidence < 0.12f)) {
-            prevPoint = null
-            continue
-        }
-        val x = PianoRollGeometry.scoreSecToX(layout, pt.scoreSec)
-        if (x == null || x < visibleLeftPx - 24f || x > visibleRightPx + 24f) {
-            prevPoint = null
-            continue
-        }
-        val y = PianoRollGeometry.midiToY(layout, domMidi)
-        val expectedMidi = PianoRollGeometry.nearestExpectedMidi(pt, score.notes)
-        val isDeviating = PianoRollGeometry.isPitchDeviating(pt, score.notes, toleranceCents = 20f)
+    if (!visibleContourRange.isEmpty()) {
+        for (idx in visibleContourRange) {
+            val sample = precomputedContour[idx]
+            val pt = sample.point
+            val domMidi = pt.dominantMidi
+            if (domMidi == null || !domMidi.isFinite() ||
+                !pt.confidence.isFinite() || pt.confidence < PianoRollGeometry.MIN_CONTOUR_CONFIDENCE
+            ) {
+                prevPoint = null
+                continue
+            }
+            val x = PianoRollGeometry.scoreSecToX(layout, pt.scoreSec)
+            if (x == null || x < visibleLeftPx - 24f || x > visibleRightPx + 24f) {
+                prevPoint = null
+                continue
+            }
+            val y = PianoRollGeometry.midiToY(layout, domMidi)
+            val expectedMidi = sample.expectedMidi
+            val isDeviating = sample.isDeviating
 
-        // Subtle deviation connector to expected note when pitch drifts beyond ±20¢
-        if (isDeviating && expectedMidi != null) {
-            val expectedY = PianoRollGeometry.midiToY(layout, expectedMidi.toFloat())
-            drawLine(
-                color = SwissColors.SwissRed.copy(alpha = 0.35f),
-                start = Offset(x, expectedY),
-                end = Offset(x, y),
-                strokeWidth = connectorStrokePx
-            )
-        }
+            // Subtle deviation connector to expected note when pitch drifts beyond ±20¢
+            if (isDeviating && expectedMidi != null) {
+                val expectedY = PianoRollGeometry.midiToY(layout, expectedMidi)
+                drawLine(
+                    color = SwissColors.SwissRed.copy(alpha = 0.35f),
+                    start = Offset(x, expectedY),
+                    end = Offset(x, y),
+                    strokeWidth = connectorStrokePx
+                )
+            }
 
-        val last = prevPoint
-        val lastMidi = last?.dominantMidi
-        if (last != null && lastMidi != null &&
-            (pt.scoreSec - last.scoreSec) <= 0.22 &&
-            abs(domMidi - lastMidi) <= 6.0f
-        ) {
-            drawLine(
-                color = if (isDeviating) SwissColors.SwissRed else SwissColors.Ink,
-                start = Offset(prevX, prevY),
-                end = Offset(x, y),
-                strokeWidth = if (isDeviating) redStrokePx else inkStrokePx,
-                cap = StrokeCap.Round
-            )
-        } else {
-            drawCircle(
-                color = if (isDeviating) SwissColors.SwissRed else SwissColors.Ink,
-                radius = if (isDeviating) 1.6.dp.toPx() else 1.2.dp.toPx(),
-                center = Offset(x, y)
-            )
-        }
+            val last = prevPoint
+            val lastMidi = last?.dominantMidi
+            if (last != null && lastMidi != null &&
+                (pt.scoreSec - last.scoreSec) <= 0.22 &&
+                abs(domMidi - lastMidi) <= 6.0f
+            ) {
+                drawLine(
+                    color = if (isDeviating) SwissColors.SwissRed else SwissColors.Ink,
+                    start = Offset(prevX, prevY),
+                    end = Offset(x, y),
+                    strokeWidth = if (isDeviating) redStrokePx else inkStrokePx,
+                    cap = StrokeCap.Round
+                )
+            } else {
+                drawCircle(
+                    color = if (isDeviating) SwissColors.SwissRed else SwissColors.Ink,
+                    radius = if (isDeviating) 1.6.dp.toPx() else 1.2.dp.toPx(),
+                    center = Offset(x, y)
+                )
+            }
 
-        prevPoint = pt
-        prevX = x
-        prevY = y
+            prevPoint = pt
+            prevX = x
+            prevY = y
+        }
     }
 
     // 7. Issue Deviation Markers (Swiss Red dot + crisp Canvas directional vector arrow)
@@ -1166,6 +1456,7 @@ private fun DrawScope.drawIssueMarker(
     val arrowLen = 13.dp.toPx()
     val arrowHead = 4.dp.toPx()
     val strokeW = 1.6.dp.toPx()
+    val edgePad = 3.dp.toPx()
 
     if (isSelected) {
         drawCircle(
@@ -1186,7 +1477,7 @@ private fun DrawScope.drawIssueMarker(
         IssueType.HARMONY_UNISON_SPREAD -> {
             drawVerticalVectorArrow(
                 center = center,
-                endY = (center.y - arrowLen).coerceAtLeast(gridTopY + 3.dp.toPx()),
+                endY = (center.y - arrowLen).coerceAtLeast(gridTopY + edgePad),
                 headSize = arrowHead,
                 strokeWidth = strokeW,
                 color = accent,
@@ -1194,7 +1485,7 @@ private fun DrawScope.drawIssueMarker(
             )
             drawVerticalVectorArrow(
                 center = center,
-                endY = (center.y + arrowLen).coerceAtMost(gridBottomY - 3.dp.toPx()),
+                endY = (center.y + arrowLen).coerceAtMost(gridBottomY - edgePad),
                 headSize = arrowHead,
                 strokeWidth = strokeW,
                 color = accent,
@@ -1204,7 +1495,7 @@ private fun DrawScope.drawIssueMarker(
         IssueType.HARMONY_SHARP -> {
             drawVerticalVectorArrow(
                 center = center,
-                endY = (center.y - arrowLen).coerceAtLeast(gridTopY + 3.dp.toPx()),
+                endY = (center.y - arrowLen).coerceAtLeast(gridTopY + edgePad),
                 headSize = arrowHead,
                 strokeWidth = strokeW,
                 color = accent,
@@ -1214,7 +1505,7 @@ private fun DrawScope.drawIssueMarker(
         IssueType.HARMONY_FLAT -> {
             drawVerticalVectorArrow(
                 center = center,
-                endY = (center.y + arrowLen).coerceAtMost(gridBottomY - 3.dp.toPx()),
+                endY = (center.y + arrowLen).coerceAtMost(gridBottomY - edgePad),
                 headSize = arrowHead,
                 strokeWidth = strokeW,
                 color = accent,
@@ -1222,21 +1513,23 @@ private fun DrawScope.drawIssueMarker(
             )
         }
         IssueType.HARMONY_CHORD_DRIFT -> {
-            val cents = issue.deviationCents ?: 0.0
-            val pointUp = cents > 0.0
-            val endY = if (pointUp) {
-                (center.y - arrowLen).coerceAtLeast(gridTopY + 3.dp.toPx())
-            } else {
-                (center.y + arrowLen).coerceAtMost(gridBottomY - 3.dp.toPx())
+            val cents = issue.deviationCents?.takeIf { it.isFinite() && abs(it) >= 5.0 }
+            if (cents != null) {
+                val pointUp = cents > 0.0
+                val endY = if (pointUp) {
+                    (center.y - arrowLen).coerceAtLeast(gridTopY + edgePad)
+                } else {
+                    (center.y + arrowLen).coerceAtMost(gridBottomY - edgePad)
+                }
+                drawVerticalVectorArrow(
+                    center = center,
+                    endY = endY,
+                    headSize = arrowHead,
+                    strokeWidth = strokeW,
+                    color = accent,
+                    pointUp = pointUp
+                )
             }
-            drawVerticalVectorArrow(
-                center = center,
-                endY = endY,
-                headSize = arrowHead,
-                strokeWidth = strokeW,
-                color = accent,
-                pointUp = pointUp
-            )
         }
         IssueType.RHYTHM_EARLY_ONSET, IssueType.RHYTHM_RUSHING -> {
             drawHorizontalVectorArrow(
@@ -1302,6 +1595,11 @@ private fun DrawScope.drawVerticalVectorArrow(
     color: Color,
     pointUp: Boolean
 ) {
+    // Guard against shaft inversion when marker sits near top/bottom pitch boundary
+    val signedDelta = if (pointUp) center.y - endY else endY - center.y
+    if (signedDelta < 3.dp.toPx()) return
+
+    val safeHead = minOf(headSize, signedDelta * 0.65f)
     drawLine(
         color = color,
         start = center,
@@ -1311,9 +1609,9 @@ private fun DrawScope.drawVerticalVectorArrow(
     )
     val dir = if (pointUp) 1f else -1f
     val head = Path().apply {
-        moveTo(center.x - headSize * 0.8f, endY + dir * headSize)
+        moveTo(center.x - safeHead * 0.8f, endY + dir * safeHead)
         lineTo(center.x, endY)
-        lineTo(center.x + headSize * 0.8f, endY + dir * headSize)
+        lineTo(center.x + safeHead * 0.8f, endY + dir * safeHead)
     }
     drawPath(
         path = head,
@@ -1330,6 +1628,11 @@ private fun DrawScope.drawHorizontalVectorArrow(
     color: Color,
     pointRight: Boolean
 ) {
+    // Guard against shaft inversion when marker sits near left/right horizontal boundary
+    val signedDelta = if (pointRight) endX - center.x else center.x - endX
+    if (signedDelta < 3.dp.toPx()) return
+
+    val safeHead = minOf(headSize, signedDelta * 0.65f)
     drawLine(
         color = color,
         start = center,
@@ -1339,9 +1642,9 @@ private fun DrawScope.drawHorizontalVectorArrow(
     )
     val dir = if (pointRight) -1f else 1f
     val head = Path().apply {
-        moveTo(endX + dir * headSize, center.y - headSize * 0.8f)
+        moveTo(endX + dir * safeHead, center.y - safeHead * 0.8f)
         lineTo(endX, center.y)
-        lineTo(endX + dir * headSize, center.y + headSize * 0.8f)
+        lineTo(endX + dir * safeHead, center.y + safeHead * 0.8f)
     }
     drawPath(
         path = head,
