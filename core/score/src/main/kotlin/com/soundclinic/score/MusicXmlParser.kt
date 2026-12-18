@@ -53,10 +53,13 @@ internal object MusicXmlParser {
         val tempoPoints: List<TempoPoint>
     ) {
         fun beatToSecOffset(beatOffset: Double): Double {
+            if (!beatOffset.isFinite()) {
+                throw ScoreParseException("Non-finite beat offset in MusicXML measure $number")
+            }
             val clampedBeat = beatOffset.coerceAtLeast(0.0)
             if (tempoPoints.size <= 1) {
                 val bpm = tempoPoints.firstOrNull()?.bpm ?: tempoBpm
-                return clampedBeat * 60.0 / bpm
+                return ScoreIoSecurity.requireValidTimeSec(clampedBeat * 60.0 / bpm, "measure beat offset")
             }
             var sec = 0.0
             var cursor = 0.0
@@ -65,6 +68,9 @@ internal object MusicXmlParser {
                 if (tp.beatOffset >= clampedBeat) break
                 if (tp.beatOffset > cursor) {
                     sec += (tp.beatOffset - cursor) * 60.0 / currentBpm
+                    if (!sec.isFinite() || sec > ScoreIoSecurity.MAX_SCORE_DURATION_SEC) {
+                        throw ScoreParseException("MusicXML timing overflow in measure $number")
+                    }
                     cursor = tp.beatOffset
                 }
                 currentBpm = tp.bpm
@@ -72,7 +78,7 @@ internal object MusicXmlParser {
             if (clampedBeat > cursor) {
                 sec += (clampedBeat - cursor) * 60.0 / currentBpm
             }
-            return sec
+            return ScoreIoSecurity.requireValidTimeSec(sec, "measure beat offset")
         }
     }
 
@@ -158,7 +164,10 @@ internal object MusicXmlParser {
             )
         }
 
-        val totalDurationSec = measures.lastOrNull()?.let { it.startSec + it.durationSec } ?: 0.0
+        val totalDurationSec = ScoreIoSecurity.requireValidTimeSec(
+            measures.lastOrNull()?.let { it.startSec + it.durationSec } ?: 0.0,
+            "totalDurationSec"
+        )
         val pageLayouts = if (hasExplicitLayout) {
             buildExplicitPageLayouts(timingModels, pageConfig)
         } else {
@@ -312,19 +321,19 @@ internal object MusicXmlParser {
             )
 
         val pageWidth = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(pageLayout, "page-width"))
-            ?.takeIf { it > 0.0 } ?: 1200.0
+            ?.takeIf { it > 0.0 && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS } ?: 1200.0
         val pageHeight = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(pageLayout, "page-height"))
-            ?.takeIf { it > 0.0 } ?: 1700.0
+            ?.takeIf { it > 0.0 && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS } ?: 1700.0
 
         val marginsEl = ScoreIoSecurity.childElementsByTag(pageLayout, "page-margins").firstOrNull()
         val leftMargin = marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "left-margin")) }
-            ?.coerceAtLeast(0.0) ?: 80.0
+            ?.coerceIn(0.0, pageWidth) ?: 80.0
         val rightMargin = marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "right-margin")) }
-            ?.coerceAtLeast(0.0) ?: 80.0
+            ?.coerceIn(0.0, pageWidth) ?: 80.0
         val topMargin = marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "top-margin")) }
-            ?.coerceAtLeast(0.0) ?: 80.0
+            ?.coerceIn(0.0, pageHeight) ?: 80.0
         val bottomMargin = marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "bottom-margin")) }
-            ?.coerceAtLeast(0.0) ?: 80.0
+            ?.coerceIn(0.0, pageHeight) ?: 80.0
 
         return PageLayoutConfig(
             pageWidth = pageWidth,
@@ -392,7 +401,8 @@ internal object MusicXmlParser {
 
         for ((idx, mEl) in measureElements.withIndex()) {
             val measureNumber = idx + 1
-            val widthTenths = ScoreIoSecurity.parseFiniteDouble(mEl.getAttribute("width"))?.takeIf { it > 0.0 }
+            val widthTenths = ScoreIoSecurity.parseFiniteDouble(mEl.getAttribute("width"))
+                ?.takeIf { it > 0.0 && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS }
             if (widthTenths != null) sawLayoutHint = true
 
             var systemLeftMargin: Double? = null
@@ -423,17 +433,25 @@ internal object MusicXmlParser {
                             val sysMargins = ScoreIoSecurity.firstChildByTag(sysLayout, "system-margins")
                             if (sysMargins != null) {
                                 systemLeftMargin = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(sysMargins, "left-margin"))
+                                    ?.takeIf { it >= 0.0 && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS }
                                 systemRightMargin = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(sysMargins, "right-margin"))
+                                    ?.takeIf { it >= 0.0 && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS }
                             }
                             topSystemDistance = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(sysLayout, "top-system-distance"))
+                                ?.takeIf { it >= 0.0 && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS }
                             systemDistance = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(sysLayout, "system-distance"))
+                                ?.takeIf { it >= 0.0 && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS }
                         }
                     }
 
                     "attributes" -> {
                         ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(child, "divisions"))
-                            ?.takeIf { it > 0.0 }
-                            ?.let { currentDivisions = it }
+                            ?.let { divVal ->
+                                if (divVal < ScoreIoSecurity.MIN_DIVISIONS || divVal > ScoreIoSecurity.MAX_DIVISIONS) {
+                                    throw ScoreParseException("MusicXML <divisions> value out of bounds: $divVal")
+                                }
+                                currentDivisions = divVal
+                            }
 
                         ScoreIoSecurity.firstChildByTag(child, "key")
                             ?.let { ScoreIoSecurity.firstChildText(it, "fifths")?.toIntOrNull() }
@@ -456,8 +474,11 @@ internal object MusicXmlParser {
                             }
                             ScoreIoSecurity.firstChildByTag(dt, "metronome")?.let { metEl ->
                                 val bpm = parseMetronomeBpm(metEl)
-                                if (bpm != null && bpm > 0.0) {
-                                    val beatOffset = cursorDivs / currentDivisions
+                                if (bpm != null && bpm in ScoreIoSecurity.MIN_TEMPO_BPM..ScoreIoSecurity.MAX_TEMPO_BPM) {
+                                    val beatOffset = ScoreIoSecurity.requireValidBeat(
+                                        cursorDivs / currentDivisions,
+                                        "tempo beatOffset"
+                                    )
                                     measureTempoPoints.add(TempoPoint(beatOffset, bpm))
                                 }
                             }
@@ -465,8 +486,11 @@ internal object MusicXmlParser {
                         // <sound tempo="..."> overrides/confirms quarter-note BPM
                         ScoreIoSecurity.firstChildByTag(child, "sound")?.let { soundEl ->
                             val tempoAttr = ScoreIoSecurity.parseFiniteDouble(soundEl.getAttribute("tempo"))
-                            if (tempoAttr != null && tempoAttr > 0.0 && tempoAttr <= 10_000.0) {
-                                val beatOffset = cursorDivs / currentDivisions
+                            if (tempoAttr != null && tempoAttr in ScoreIoSecurity.MIN_TEMPO_BPM..ScoreIoSecurity.MAX_TEMPO_BPM) {
+                                val beatOffset = ScoreIoSecurity.requireValidBeat(
+                                    cursorDivs / currentDivisions,
+                                    "tempo beatOffset"
+                                )
                                 // Replace same-beat metronome if present so <sound tempo> is authoritative
                                 measureTempoPoints.removeAll { kotlin.math.abs(it.beatOffset - beatOffset) < 1e-6 }
                                 measureTempoPoints.add(TempoPoint(beatOffset, tempoAttr))
@@ -476,8 +500,11 @@ internal object MusicXmlParser {
 
                     "sound" -> {
                         val tempoAttr = ScoreIoSecurity.parseFiniteDouble(child.getAttribute("tempo"))
-                        if (tempoAttr != null && tempoAttr > 0.0 && tempoAttr <= 10_000.0) {
-                            val beatOffset = cursorDivs / currentDivisions
+                        if (tempoAttr != null && tempoAttr in ScoreIoSecurity.MIN_TEMPO_BPM..ScoreIoSecurity.MAX_TEMPO_BPM) {
+                            val beatOffset = ScoreIoSecurity.requireValidBeat(
+                                cursorDivs / currentDivisions,
+                                "tempo beatOffset"
+                            )
                             measureTempoPoints.removeAll { kotlin.math.abs(it.beatOffset - beatOffset) < 1e-6 }
                             measureTempoPoints.add(TempoPoint(beatOffset, tempoAttr))
                         }
@@ -490,7 +517,7 @@ internal object MusicXmlParser {
                             .coerceAtLeast(0.0)
                         if (!isGrace && !isChord) {
                             lastNoteStartDivs = cursorDivs
-                            cursorDivs += dur
+                            cursorDivs = advanceCursorDivs(cursorDivs, dur, currentDivisions)
                         } else if (!isGrace && isChord) {
                             // Chord shares start time with previous note; cursor unchanged
                             @Suppress("UNUSED_VARIABLE")
@@ -507,7 +534,7 @@ internal object MusicXmlParser {
                     "forward" -> {
                         val dur = (ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(child, "duration")) ?: 0.0)
                             .coerceAtLeast(0.0)
-                        cursorDivs += dur
+                        cursorDivs = advanceCursorDivs(cursorDivs, dur, currentDivisions)
                     }
                 }
             }
@@ -550,9 +577,15 @@ internal object MusicXmlParser {
                 systemDistance = systemDistance,
                 tempoPoints = effectiveTempoPoints
             )
-            val exactDurationSec = model.beatToSecOffset(measureBeats).coerceAtLeast(1e-4)
+            val exactDurationSec = ScoreIoSecurity.requireValidTimeSec(
+                model.beatToSecOffset(measureBeats).coerceAtLeast(1e-4),
+                "measure durationSec"
+            )
             models.add(model.copy(durationSec = exactDurationSec))
-            cumulativeSec += exactDurationSec
+            cumulativeSec = ScoreIoSecurity.requireValidTimeSec(
+                cumulativeSec + exactDurationSec,
+                "cumulative score duration"
+            )
         }
 
         return models to sawLayoutHint
@@ -578,8 +611,12 @@ internal object MusicXmlParser {
                 when (child.nodeName) {
                     "attributes" -> {
                         ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(child, "divisions"))
-                            ?.takeIf { it > 0.0 }
-                            ?.let { currentDivisions = it }
+                            ?.let { divVal ->
+                                if (divVal < ScoreIoSecurity.MIN_DIVISIONS || divVal > ScoreIoSecurity.MAX_DIVISIONS) {
+                                    throw ScoreParseException("MusicXML <divisions> value out of bounds: $divVal")
+                                }
+                                currentDivisions = divVal
+                            }
 
                         if (!clefCaptured) {
                             ScoreIoSecurity.firstChildByTag(child, "clef")?.let { clefEl ->
@@ -606,7 +643,7 @@ internal object MusicXmlParser {
                     "forward" -> {
                         val dur = (ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(child, "duration")) ?: 0.0)
                             .coerceAtLeast(0.0)
-                        cursorDivs += dur
+                        cursorDivs = advanceCursorDivs(cursorDivs, dur, currentDivisions)
                     }
 
                     "note" -> {
@@ -622,7 +659,7 @@ internal object MusicXmlParser {
                             else -> {
                                 lastNoteStartDivs = cursorDivs
                                 val start = cursorDivs
-                                cursorDivs += durDivs
+                                cursorDivs = advanceCursorDivs(cursorDivs, durDivs, currentDivisions)
                                 start
                             }
                         }
@@ -638,13 +675,33 @@ internal object MusicXmlParser {
                         }
 
                         val midiPitch = parsePitchToMidi(pitchEl) ?: continue
-                        val startBeat = (noteStartDivs / currentDivisions).coerceAtLeast(0.0)
-                        val durBeats = if (isGrace) 0.0 else (durDivs / currentDivisions).coerceAtLeast(0.0)
+                        val startBeat = ScoreIoSecurity.requireValidBeat(
+                            (noteStartDivs / currentDivisions).coerceAtLeast(0.0),
+                            "note startBeat"
+                        )
+                        val durBeats = if (isGrace) {
+                            0.0
+                        } else {
+                            ScoreIoSecurity.requireValidBeat(
+                                (durDivs / currentDivisions).coerceAtLeast(0.0),
+                                "note durBeats"
+                            )
+                        }
 
                         val startOffsetSec = tm.beatToSecOffset(startBeat)
                         val endOffsetSec = tm.beatToSecOffset(startBeat + durBeats)
-                        val noteStartSec = (tm.startSec + startOffsetSec).coerceAtLeast(0.0)
-                        val noteDurSec = if (isGrace) 0.0 else (endOffsetSec - startOffsetSec).coerceAtLeast(0.0)
+                        val noteStartSec = ScoreIoSecurity.requireValidTimeSec(
+                            (tm.startSec + startOffsetSec).coerceAtLeast(0.0),
+                            "note startSec"
+                        )
+                        val noteDurSec = if (isGrace) {
+                            0.0
+                        } else {
+                            ScoreIoSecurity.requireValidTimeSec(
+                                (endOffsetSec - startOffsetSec).coerceAtLeast(0.0),
+                                "note durationSec"
+                            )
+                        }
 
                         val ties = ScoreIoSecurity.childElementsByTag(child, "tie")
                         val isTieContinuation = ties.any { it.getAttribute("type").equals("stop", ignoreCase = true) }
@@ -754,7 +811,7 @@ internal object MusicXmlParser {
 
     private fun parseMetronomeBpm(metEl: Element): Double? {
         val perMinute = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(metEl, "per-minute"))
-            ?.takeIf { it > 0.0 && it <= 10_000.0 } ?: return null
+            ?.takeIf { it > 0.0 && it <= ScoreIoSecurity.MAX_TEMPO_BPM * 8.0 } ?: return null
         val beatUnit = ScoreIoSecurity.firstChildText(metEl, "beat-unit")?.lowercase() ?: "quarter"
         val dotCount = ScoreIoSecurity.childElementsByTag(metEl, "beat-unit-dot").size
         val baseQuarterMultiple = when (beatUnit) {
@@ -772,7 +829,20 @@ internal object MusicXmlParser {
             2 -> 1.75
             else -> 2.0 - 1.0 / (1 shl dotCount.coerceAtMost(10))
         }
-        return (perMinute * baseQuarterMultiple * dotFactor).takeIf { it.isFinite() && it > 0.0 && it <= 10_000.0 }
+        return (perMinute * baseQuarterMultiple * dotFactor)
+            .takeIf { it.isFinite() && it in ScoreIoSecurity.MIN_TEMPO_BPM..ScoreIoSecurity.MAX_TEMPO_BPM }
+    }
+
+    private fun advanceCursorDivs(cursorDivs: Double, deltaDivs: Double, currentDivisions: Double): Double {
+        if (!deltaDivs.isFinite() || deltaDivs < 0.0) {
+            throw ScoreParseException("Invalid MusicXML duration value: $deltaDivs")
+        }
+        val next = cursorDivs + deltaDivs
+        val nextBeats = next / currentDivisions
+        if (!next.isFinite() || !nextBeats.isFinite() || nextBeats > ScoreIoSecurity.MAX_BEAT_VALUE) {
+            throw ScoreParseException("MusicXML measure duration/cursor overflow: $nextBeats beats")
+        }
+        return next
     }
 
     private fun parsePitchToMidi(pitchEl: Element): Int? {

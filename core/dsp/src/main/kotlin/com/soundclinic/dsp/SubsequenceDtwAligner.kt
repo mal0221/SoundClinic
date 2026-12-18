@@ -10,6 +10,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 /**
@@ -94,26 +95,49 @@ class SubsequenceDtwAligner {
     ): AlignmentResult {
         val rawM = timeline.frames.size
         val audioDurationSec = salienceResult.numFrames * salienceResult.hopSec
-        if (rawM == 0 || salienceResult.numFrames == 0 || audioDurationSec <= 0.0) {
+        if (rawM == 0 || salienceResult.numFrames == 0 || audioDurationSec <= 0.0 ||
+            !timeline.hopSec.isFinite() || timeline.hopSec <= 0.0
+        ) {
             return emptyResult(score)
         }
 
-        val rawN = (audioDurationSec / timeline.hopSec).roundToInt().coerceAtLeast(1)
-        val totalCells = rawM.toLong() * rawN.toLong()
-        val downsampleFactor = if (totalCells > MAX_DP_CELLS) {
-            ceil(sqrt(totalCells.toDouble() / MAX_DP_CELLS.toDouble())).toInt().coerceAtLeast(2)
-        } else {
-            1
+        val rawNDouble = (audioDurationSec / timeline.hopSec).coerceAtLeast(1.0)
+        if (!rawNDouble.isFinite()) {
+            return emptyResult(score)
         }
-        val effectiveHopSec = timeline.hopSec * downsampleFactor
+        val rawNLong = if (rawNDouble >= Long.MAX_VALUE.toDouble()) Long.MAX_VALUE else ceil(rawNDouble).toLong().coerceAtLeast(1L)
+        val totalCellsDouble = rawM.toDouble() * rawNDouble
 
-        val scorePool = poolScoreFrames(timeline.frames, downsampleFactor)
-        val audioPool = poolAudioChroma(salienceResult, effectiveHopSec)
+        val scoreDownsampleFactor: Int
+        val effectiveHopSec: Double
+        val maxAllowedN: Int
+        if (totalCellsDouble <= MAX_DP_CELLS.toDouble() && rawNLong <= MAX_AUDIO_POOL_FRAMES.toLong()) {
+            scoreDownsampleFactor = 1
+            effectiveHopSec = timeline.hopSec
+            maxAllowedN = MAX_AUDIO_POOL_FRAMES
+        } else {
+            val factorDouble = if (totalCellsDouble > MAX_DP_CELLS.toDouble()) {
+                ceil(sqrt(totalCellsDouble / MAX_DP_CELLS.toDouble())).coerceAtLeast(2.0)
+            } else {
+                1.0
+            }
+            scoreDownsampleFactor = factorDouble.coerceIn(1.0, rawM.toDouble()).toInt().coerceAtLeast(1)
+            val pooledM = ((rawM.toLong() + scoreDownsampleFactor.toLong() - 1L) / scoreDownsampleFactor.toLong())
+                .coerceAtLeast(1L)
+            maxAllowedN = min(MAX_DP_CELLS / pooledM, MAX_AUDIO_POOL_FRAMES.toLong())
+                .coerceAtLeast(1L)
+                .toInt()
+            val minHopForCellCap = audioDurationSec / maxAllowedN.toDouble()
+            effectiveHopSec = max(timeline.hopSec * factorDouble, minHopForCellCap)
+        }
+
+        val scorePool = poolScoreFrames(timeline.frames, scoreDownsampleFactor)
+        val audioPool = poolAudioChroma(salienceResult, effectiveHopSec, maxAllowedN)
 
         val mLen = scorePool.count
         val nLen = audioPool.count
 
-        if (mLen == 0 || nLen < 4 || audioPool.allSilent) {
+        if (mLen == 0 || nLen < 4 || audioPool.allSilent || mLen.toLong() * nLen.toLong() > MAX_DP_CELLS) {
             return emptyResult(score)
         }
 
@@ -228,17 +252,31 @@ class SubsequenceDtwAligner {
         return PooledScore(mLen, timeSec, chromaFlat, isRest)
     }
 
-    private fun poolAudioChroma(salience: PitchSalienceResult, targetHopSec: Double): PooledAudio {
+    private fun poolAudioChroma(
+        salience: PitchSalienceResult,
+        targetHopSec: Double,
+        maxN: Int
+    ): PooledAudio {
         val totalDur = salience.numFrames * salience.hopSec
-        val nLen = (totalDur / targetHopSec).roundToInt().coerceAtLeast(1)
+        val rawN = totalDur / targetHopSec
+        val nLen = if (rawN.isFinite()) {
+            rawN.roundToLong().coerceIn(1L, maxN.toLong()).toInt()
+        } else {
+            1
+        }
+        val effectiveHop = if (nLen == maxN && totalDur / targetHopSec > maxN.toDouble()) {
+            totalDur / nLen.toDouble()
+        } else {
+            targetHopSec
+        }
         val timeSec = DoubleArray(nLen)
         val chromaFlat = FloatArray(nLen * 12)
         val blockRms = FloatArray(nLen)
 
         var peakRms = 0f
         for (j in 0 until nLen) {
-            val tStart = j * targetHopSec
-            val tEnd = (j + 1) * targetHopSec
+            val tStart = j * effectiveHop
+            val tEnd = (j + 1) * effectiveHop
             val fStart = floor(tStart / salience.hopSec).toInt().coerceIn(0, salience.numFrames - 1)
             val fEnd = ceil(tEnd / salience.hopSec).toInt().coerceIn(fStart + 1, salience.numFrames)
             timeSec[j] = ((fStart + fEnd - 1) * 0.5) * salience.hopSec
@@ -467,11 +505,11 @@ class SubsequenceDtwAligner {
             else -> {
                 val sBase = m * 12
                 val aBase = j * 12
-                var dot = 0f
+                var dot = 0.0
                 for (pc in 0 until 12) {
-                    dot += score.chromaFlat[sBase + pc] * audio.chromaFlat[aBase + pc]
+                    dot += score.chromaFlat[sBase + pc].toDouble() * audio.chromaFlat[aBase + pc].toDouble()
                 }
-                (1f - dot).coerceIn(0f, 1f)
+                if (dot.isFinite()) (1.0 - dot).toFloat().coerceIn(0f, 1f) else 1f
             }
         }
     }
@@ -480,16 +518,19 @@ class SubsequenceDtwAligner {
         var sum = 0.0
         var count = 0
         for (m in sims.indices) {
-            if (!score.isRest[m]) {
-                sum += sims[m]
+            if (!score.isRest[m] && sims[m].isFinite()) {
+                sum += sims[m].coerceIn(0f, 1f)
                 count++
             }
         }
         if (count == 0) {
-            for (s in sims) sum += s
+            for (s in sims) {
+                if (s.isFinite()) sum += s.coerceIn(0f, 1f)
+            }
             count = sims.size.coerceAtLeast(1)
         }
-        return (sum / count.toDouble()).toFloat().coerceIn(0f, 1f)
+        val avg = sum / count.toDouble()
+        return if (avg.isFinite()) avg.toFloat().coerceIn(0f, 1f) else 0f
     }
 
     private fun smoothMonotonic(values: DoubleArray): DoubleArray {
@@ -647,7 +688,8 @@ class SubsequenceDtwAligner {
                     simCursor++
                 }
                 val sim = if (frameSims.isNotEmpty()) {
-                    frameSims[simCursor.coerceIn(0, frameSims.size - 1)].coerceIn(0f, 1f)
+                    val raw = frameSims[simCursor.coerceIn(0, frameSims.size - 1)]
+                    if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
                 } else {
                     0f
                 }
@@ -861,15 +903,20 @@ class SubsequenceDtwAligner {
     }
 
     private fun normalizeChromaInPlace(arr: FloatArray, base: Int): Boolean {
-        var sq = 0f
+        var sq = 0.0
         for (pc in 0 until 12) {
             val v = arr[base + pc]
-            sq += v * v
+            if (!v.isFinite()) {
+                arr[base + pc] = 0f
+            } else {
+                sq += v.toDouble() * v.toDouble()
+            }
         }
-        if (sq <= 1e-12f) return false
-        val inv = 1.0f / sqrt(sq)
+        if (!sq.isFinite() || sq <= 1e-12) return false
+        val inv = 1.0 / sqrt(sq)
         for (pc in 0 until 12) {
-            arr[base + pc] *= inv
+            val scaled = (arr[base + pc].toDouble() * inv).toFloat()
+            arr[base + pc] = if (scaled.isFinite()) scaled else 0f
         }
         return true
     }
@@ -890,6 +937,7 @@ class SubsequenceDtwAligner {
     companion object {
         const val ONSET_SNAP_WINDOW_SEC = 0.140
         private const val MAX_DP_CELLS = 30_000_000L
+        private const val MAX_AUDIO_POOL_FRAMES = 500_000
 
         private const val INF_COST = 1e9f
         private const val PENALTY_2X = 0.02f

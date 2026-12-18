@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,6 +51,7 @@ class AbAudioPlayer(
     private val ownsScope: Boolean = externalScope == null
     private val scope: CoroutineScope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val playbackMutex = Mutex()
+    private val controlLock = Any()
     private val trackLock = Any()
     private val isReleased = AtomicBoolean(false)
     private val sessionCounter = AtomicLong(0L)
@@ -79,15 +81,10 @@ class AbAudioPlayer(
         initialMode: PlaybackSource = PlaybackSource.RECORDING,
         loop: Boolean = true
     ) {
-        if (isReleased.get()) return
         require(recordingRate > 0) { "recordingRate must be > 0, was $recordingRate" }
         require(referenceRate > 0) { "referenceRate must be > 0, was $referenceRate" }
         require(startSec.isFinite() && startSec >= 0.0) { "startSec must be finite and >= 0.0" }
         require(endSec.isFinite() && endSec > startSec) { "endSec must be finite and > startSec" }
-
-        stopInternal()
-        val sessionId = sessionCounter.incrementAndGet()
-        targetMode.set(initialMode)
 
         val outputRate = recordingRate
         val segmentDurationSec = endSec - startSec
@@ -100,40 +97,42 @@ class AbAudioPlayer(
             .coerceIn(1L, Int.MAX_VALUE.toLong())
             .toInt()
 
-        _state.value = PlaybackState(
-            isPlaying = true,
-            mode = initialMode,
-            currentPositionSec = startSec,
-            segmentStartSec = startSec,
-            segmentEndSec = endSec
-        )
+        synchronized(controlLock) {
+            if (isReleased.get()) return
+            stopInternalLocked()
+            val sessionId = sessionCounter.incrementAndGet()
+            targetMode.set(initialMode)
 
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            playbackMutex.withLock {
-                if (sessionCounter.get() != sessionId || isReleased.get()) return@withLock
-                streamSegmentLoop(
-                    sessionId = sessionId,
-                    recordingSamples = recordingSamples,
-                    recordingRate = recordingRate,
-                    referenceSamples = referenceSamples,
-                    referenceRate = referenceRate,
-                    outputRate = outputRate,
-                    startSec = startSec,
-                    endSec = endSec,
-                    totalFrames = totalFrames,
-                    referenceStartsAtZero = referenceStartsAtZero,
-                    initialMode = initialMode,
-                    loop = loop
-                )
+            _state.value = PlaybackState(
+                isPlaying = true,
+                mode = initialMode,
+                currentPositionSec = startSec,
+                segmentStartSec = startSec,
+                segmentEndSec = endSec
+            )
+
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                playbackMutex.withLock {
+                    if (sessionCounter.get() != sessionId || isReleased.get()) return@withLock
+                    streamSegmentLoop(
+                        sessionId = sessionId,
+                        recordingSamples = recordingSamples,
+                        recordingRate = recordingRate,
+                        referenceSamples = referenceSamples,
+                        referenceRate = referenceRate,
+                        outputRate = outputRate,
+                        startSec = startSec,
+                        endSec = endSec,
+                        totalFrames = totalFrames,
+                        referenceStartsAtZero = referenceStartsAtZero,
+                        initialMode = initialMode,
+                        loop = loop
+                    )
+                }
             }
+            playbackJob.set(job)
+            job.start()
         }
-        playbackJob.set(job)
-        if (isReleased.get() || sessionCounter.get() != sessionId) {
-            playbackJob.compareAndSet(job, null)
-            job.cancel()
-            return
-        }
-        job.start()
     }
 
     /**
@@ -147,26 +146,30 @@ class AbAudioPlayer(
 
     /** Stops playback and releases the active [AudioTrack]. */
     fun stop() {
-        stopInternal()
-        _state.update { current ->
-            current.copy(
-                isPlaying = false,
-                currentPositionSec = current.segmentStartSec
-            )
+        synchronized(controlLock) {
+            stopInternalLocked()
+            _state.update { current ->
+                current.copy(
+                    isPlaying = false,
+                    currentPositionSec = current.segmentStartSec
+                )
+            }
         }
     }
 
     /** Stops playback and permanently releases this player's internal coroutine scope. */
     fun release() {
-        if (!isReleased.compareAndSet(false, true)) return
-        stopInternal()
-        if (ownsScope) {
-            scope.cancel()
+        synchronized(controlLock) {
+            if (!isReleased.compareAndSet(false, true)) return
+            stopInternalLocked()
+            if (ownsScope) {
+                scope.cancel()
+            }
+            _state.update { it.copy(isPlaying = false) }
         }
-        _state.update { it.copy(isPlaying = false) }
     }
 
-    private fun stopInternal() {
+    private fun stopInternalLocked() {
         sessionCounter.incrementAndGet()
         val prevJob = playbackJob.getAndSet(null)
         prevJob?.cancel()
@@ -175,7 +178,7 @@ class AbAudioPlayer(
         }
     }
 
-    private fun CoroutineScope.streamSegmentLoop(
+    private suspend fun CoroutineScope.streamSegmentLoop(
         sessionId: Long,
         recordingSamples: FloatArray,
         recordingRate: Int,
@@ -196,8 +199,10 @@ class AbAudioPlayer(
             AudioFormat.ENCODING_PCM_FLOAT
         )
         if (minBufferBytes <= 0) {
-            if (sessionCounter.get() == sessionId) {
-                _state.update { it.copy(isPlaying = false) }
+            synchronized(controlLock) {
+                if (sessionCounter.get() == sessionId && !isReleased.get()) {
+                    _state.update { it.copy(isPlaying = false) }
+                }
             }
             return
         }
@@ -223,8 +228,10 @@ class AbAudioPlayer(
 
         if (audioTrack.state != AudioTrack.STATE_INITIALIZED) {
             runCatching { audioTrack.release() }
-            if (sessionCounter.get() == sessionId) {
-                _state.update { it.copy(isPlaying = false) }
+            synchronized(controlLock) {
+                if (sessionCounter.get() == sessionId && !isReleased.get()) {
+                    _state.update { it.copy(isPlaying = false) }
+                }
             }
             return
         }
@@ -305,21 +312,58 @@ class AbAudioPlayer(
 
                 val currentPosSec = (startSec + frameOffset.toDouble() / outputRate.toDouble())
                     .coerceIn(startSec, endSec)
-                if (sessionCounter.get() == sessionId) {
-                    _state.update {
-                        it.copy(
-                            isPlaying = true,
-                            mode = targetMode.get(),
-                            currentPositionSec = currentPosSec,
-                            segmentStartSec = startSec,
-                            segmentEndSec = endSec
-                        )
+                synchronized(controlLock) {
+                    if (sessionCounter.get() == sessionId && !isReleased.get()) {
+                        _state.update {
+                            it.copy(
+                                isPlaying = true,
+                                mode = targetMode.get(),
+                                currentPositionSec = currentPosSec,
+                                segmentStartSec = startSec,
+                                segmentEndSec = endSec
+                            )
+                        }
                     }
                 }
 
                 if (!loop && frameOffset >= totalFrames) {
                     completedNaturally = true
                     break
+                }
+            }
+
+            if (completedNaturally && !loop && isActive && !isReleased.get() && sessionCounter.get() == sessionId) {
+                // Signal end-of-stream without flushing, then wait cleanly for buffered tail audio to drain.
+                synchronized(trackLock) {
+                    if (sessionCounter.get() == sessionId && !isReleased.get()) {
+                        stopTrackWithoutFlushLocked(audioTrack)
+                    }
+                }
+                val bufferFrames = (bufferBytes.toLong() / FLOAT_SAMPLE_BYTES).coerceAtLeast(0L)
+                val bufferDurationMs = (bufferFrames * 1000L) / outputRate.toLong()
+                val maxDrainMs = bufferDurationMs + TAIL_DRAIN_GRACE_MS
+                val deadlineNs = System.nanoTime() + maxDrainMs * 1_000_000L
+                val targetFrames = totalFrames.toLong()
+
+                while (
+                    isActive &&
+                    !isReleased.get() &&
+                    sessionCounter.get() == sessionId &&
+                    System.nanoTime() < deadlineNs
+                ) {
+                    val drained = synchronized(trackLock) {
+                        if (sessionCounter.get() != sessionId || isReleased.get()) {
+                            true
+                        } else {
+                            val playState = runCatching { audioTrack.playState }
+                                .getOrDefault(AudioTrack.PLAYSTATE_STOPPED)
+                            val headPos = runCatching { audioTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }
+                                .getOrDefault(targetFrames)
+                            headPos >= targetFrames || playState == AudioTrack.PLAYSTATE_STOPPED
+                        }
+                    }
+                    if (drained) break
+                    delay(DRAIN_POLL_INTERVAL_MS)
                 }
             }
         } catch (e: CancellationException) {
@@ -329,16 +373,17 @@ class AbAudioPlayer(
                 if (activeTrack === audioTrack) {
                     activeTrack = null
                 }
-                if (completedNaturally && sessionCounter.get() == sessionId && !isReleased.get()) {
-                    // Drain the tail audio buffer cleanly on natural segment completion.
+                if (completedNaturally && !loop && sessionCounter.get() == sessionId && !isReleased.get()) {
                     stopTrackWithoutFlushLocked(audioTrack)
                 } else {
                     pauseAndFlushTrackLocked(audioTrack)
                 }
                 runCatching { audioTrack.release() }
             }
-            if (sessionCounter.get() == sessionId) {
-                _state.update { it.copy(isPlaying = false) }
+            synchronized(controlLock) {
+                if (sessionCounter.get() == sessionId && !isReleased.get()) {
+                    _state.update { it.copy(isPlaying = false) }
+                }
             }
         }
     }
@@ -387,6 +432,9 @@ class AbAudioPlayer(
 
     companion object {
         private const val CHUNK_DURATION_MS: Int = 15
+        private const val DRAIN_POLL_INTERVAL_MS: Long = 15L
+        private const val TAIL_DRAIN_GRACE_MS: Long = 250L
+        private const val FLOAT_SAMPLE_BYTES: Long = 4L
         private const val CROSSFADE_DURATION_SEC: Float = 0.005f // 5 ms zero-click crossfade
         private const val EDGE_FADE_DURATION_SEC: Float = 0.003f // 3 ms segment boundary ramp
     }

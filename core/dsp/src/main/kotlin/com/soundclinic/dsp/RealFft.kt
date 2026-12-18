@@ -2,8 +2,8 @@ package com.soundclinic.dsp
 
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * Pure Kotlin Cooley-Tukey Radix-2 iterative FFT with precomputed bit-reversal and twiddle tables.
@@ -117,9 +117,13 @@ class RealFft(val size: Int) {
         }
         fft(scratchReal, scratchImag)
         for (k in 0 until numBins) {
-            val re = scratchReal[k]
-            val im = scratchImag[k]
-            outMag[k] = sqrt(re * re + im * im)
+            val mag = hypot(scratchReal[k].toDouble(), scratchImag[k].toDouble())
+            outMag[k] = if (mag.isFinite()) {
+                val f = mag.toFloat()
+                if (f.isFinite()) f else Float.MAX_VALUE
+            } else {
+                0f
+            }
         }
     }
 
@@ -153,9 +157,13 @@ class RealFft(val size: Int) {
         }
         fft(scratchReal, scratchImag)
         for (k in 0 until numBins) {
-            val re = scratchReal[k]
-            val im = scratchImag[k]
-            outMag[k] = sqrt(re * re + im * im)
+            val mag = hypot(scratchReal[k].toDouble(), scratchImag[k].toDouble())
+            outMag[k] = if (mag.isFinite()) {
+                val f = mag.toFloat()
+                if (f.isFinite()) f else Float.MAX_VALUE
+            } else {
+                0f
+            }
         }
     }
 

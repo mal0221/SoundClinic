@@ -117,7 +117,7 @@ class RhythmDeviationDetector {
                 }
                 val type = if (runDir > 0) IssueType.RHYTHM_RUSHING else IssueType.RHYTHM_DRAGGING
                 val aStart = alignment.scoreToAudioSec(mFirst.startSec)
-                val sEnd = mLast.startSec + mLast.durationSec
+                val sEnd = (mLast.startSec + mLast.durationSec).coerceAtLeast(mFirst.startSec)
                 val aEnd = alignment.scoreToAudioSec(sEnd).coerceAtLeast(aStart)
                 val absPctInt = abs(meanPct).roundToInt()
                 val localBpmStr = String.format(Locale.US, "%.1f", meanLocal)
