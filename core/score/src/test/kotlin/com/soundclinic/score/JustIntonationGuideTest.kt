@@ -234,6 +234,36 @@ class JustIntonationGuideTest {
     }
 
     @Test
+    fun `equal-duration chord tie-break selects the earlier chord in the measure`() {
+        // Beat 0..2 (0.0..1.0s): C major (3 voices, 3 pitch classes)
+        // Beat 2..4 (1.0..2.0s): F major (3 voices, 3 pitch classes) — exact duration tie
+        val score = buildSingleMeasureScore(
+            partNames = listOf("Lead", "Mid", "Bass"),
+            keyFifths = 0,
+            measureDurationSec = 2.0,
+            notes = listOf(
+                // First half: C major (1.0s)
+                NoteEvent("P1", 1, 0.0, 0.0, 1.0, 67), // G4
+                NoteEvent("P2", 1, 0.0, 0.0, 1.0, 64), // E4
+                NoteEvent("P3", 1, 0.0, 0.0, 1.0, 48), // C3
+                // Second half: F major (1.0s)
+                NoteEvent("P1", 1, 2.0, 1.0, 1.0, 69), // A4
+                NoteEvent("P2", 1, 2.0, 1.0, 1.0, 65), // F4
+                NoteEvent("P3", 1, 2.0, 1.0, 1.0, 53)  // F3
+            )
+        )
+
+        val dominant = JustIntonationGuide.buildForMeasure(score, measureNumber = 1, beatInMeasure = null)!!
+        val atBeatZero = JustIntonationGuide.buildForMeasure(score, measureNumber = 1, beatInMeasure = 0.0)!!
+        assertEquals("C", atBeatZero.chordSymbol)
+        assertEquals(
+            "Expected equal-duration tie-break to pick the earlier chord in the measure",
+            "C",
+            dominant.chordSymbol
+        )
+    }
+
+    @Test
     fun `returns null cleanly for empty rest measure or missing measure`() {
         val restScore = buildSingleMeasureScore(
             partNames = listOf("Lead", "Bass"),

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,7 +21,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -152,6 +155,7 @@ object ChordTuningStripLogic {
 fun ChordTuningStrip(
     guide: MeasureChordGuide,
     measureIssues: List<ClinicIssue>,
+    selectedPartIds: Set<String> = emptySet(),
     onTapPart: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -246,46 +250,26 @@ fun ChordTuningStrip(
 
         SwissHairlineDivider()
 
-        // Column & bar legend header
+        // Bar legend header aligned 1:1 with the full-width tuning bar & observed column
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SwissColors.NeutralSurface)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "パート",
-                style = MaterialTheme.typography.labelSmall,
-                color = SwissColors.InkMuted,
-                maxLines = 1,
-                modifier = Modifier.width(48.dp)
-            )
-            Text(
-                text = "音高",
-                style = MaterialTheme.typography.labelSmall,
-                color = SwissColors.InkMuted,
-                maxLines = 1,
-                modifier = Modifier.width(34.dp)
-            )
-            Text(
-                text = "度数 / 目標",
-                style = MaterialTheme.typography.labelSmall,
-                color = SwissColors.InkMuted,
-                maxLines = 1,
-                modifier = Modifier.width(86.dp)
-            )
             Row(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "-50¢",
+                    text = "-50",
                     style = MaterialTheme.typography.labelSmall.tabular(),
                     color = SwissColors.InkMuted,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -293,18 +277,20 @@ fun ChordTuningStrip(
                 ) {
                     HollowDiamondLegendIcon(color = SwissColors.Ink, size = 8.dp)
                     Text(
-                        text = "0¢",
+                        text = "0",
                         style = MaterialTheme.typography.labelSmall.tabular(),
                         color = SwissColors.InkSecondary,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                     SolidDotLegendIcon(color = SwissColors.SwissRed, size = 6.dp)
                 }
                 Text(
-                    text = "+50¢",
+                    text = "+50",
                     style = MaterialTheme.typography.labelSmall.tabular(),
                     color = SwissColors.InkMuted,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             Text(
@@ -313,7 +299,8 @@ fun ChordTuningStrip(
                 color = SwissColors.InkMuted,
                 textAlign = TextAlign.End,
                 maxLines = 1,
-                modifier = Modifier.width(40.dp)
+                softWrap = false,
+                modifier = Modifier.width(46.dp)
             )
         }
 
@@ -322,6 +309,7 @@ fun ChordTuningStrip(
             SwissHairlineDivider()
             PartTuningRow(
                 row = row,
+                isSelectedPart = row.partId in selectedPartIds,
                 onClick = { onTapPart(row.partId) }
             )
         }
@@ -331,9 +319,13 @@ fun ChordTuningStrip(
 @Composable
 private fun PartTuningRow(
     row: PartTuningRowState,
+    isSelectedPart: Boolean,
     onClick: () -> Unit
 ) {
-    val rowBg = if (row.isDeviated) SwissColors.SwissRedTint else SwissColors.White
+    val rowBg = when {
+        row.isDeviated || isSelectedPart -> SwissColors.SwissRedTint
+        else -> SwissColors.White
+    }
     val jiFormatted = ClinicFormatters.formatCents(row.justIntonationOffsetCents)
     val observedFormatted = row.observedDeviationCents?.let { ClinicFormatters.formatCents(it) } ?: "--"
     val observedColor = when {
@@ -347,90 +339,120 @@ private fun PartTuningRow(
         if (row.observedDeviationCents != null) {
             append(" 実測 $observedFormatted")
         }
+        if (isSelectedPart) {
+            append(" 再生パート選択中")
+        }
     }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 40.dp)
             .semantics { contentDescription = accessibilityLabel }
             .background(rowBg)
+            .then(
+                if (isSelectedPart) {
+                    Modifier.drawBehind {
+                        drawRect(
+                            color = SwissColors.SwissRed,
+                            topLeft = Offset.Zero,
+                            size = Size(2.dp.toPx(), size.height)
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // Part name
-        Text(
-            text = row.partName,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = SwissColors.Ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(48.dp)
-        )
-
-        // Expected note name (tabular, flat/sharp aligned)
-        Text(
-            text = row.noteName,
-            style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.SemiBold),
-            color = SwissColors.Ink,
-            maxLines = 1,
-            modifier = Modifier.width(34.dp)
-        )
-
-        // Interval badge + target JI cent offset
+        // Tier 1: Part + Note on left (noteName unweighted so never crushed), full interval chip + JI target on right
         Row(
-            modifier = Modifier.width(86.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .border(1.dp, SwissColors.Hairline)
-                    .background(SwissColors.NeutralSurface)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = row.intervalLabelJa,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    text = row.partName,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Text(
+                    text = row.noteName,
+                    style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.SemiBold),
                     color = SwissColors.InkSecondary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false
                 )
             }
-            Text(
-                text = jiFormatted,
-                style = MaterialTheme.typography.labelSmall.tabular(),
-                color = SwissColors.InkSecondary,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                modifier = Modifier.width(32.dp)
-            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .border(1.dp, SwissColors.Hairline)
+                        .background(SwissColors.NeutralSurface)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = row.intervalLabelJa,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = SwissColors.InkSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Text(
+                    text = jiFormatted,
+                    style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.SemiBold),
+                    color = SwissColors.Ink,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
 
-        // Sleek Compose Canvas -50¢..+50¢ tuning bar
-        TuningBarCanvas(
-            idealPositionNorm = row.idealPositionNorm,
-            observedPositionNorm = row.observedPositionNorm,
-            isDeviated = row.isDeviated,
-            modifier = Modifier
-                .weight(1f)
-                .height(22.dp)
-        )
+        // Tier 2: Full-width -50¢..+50¢ tuning bar + aligned observed cent readout
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TuningBarCanvas(
+                idealPositionNorm = row.idealPositionNorm,
+                observedPositionNorm = row.observedPositionNorm,
+                isDeviated = row.isDeviated,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(20.dp)
+            )
 
-        // Observed cent readout
-        Text(
-            text = observedFormatted,
-            style = MaterialTheme.typography.labelSmall.tabular().copy(
-                fontWeight = if (row.isDeviated) FontWeight.Bold else FontWeight.Medium
-            ),
-            color = observedColor,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            modifier = Modifier.width(40.dp)
-        )
+            Text(
+                text = observedFormatted,
+                style = MaterialTheme.typography.labelSmall.tabular().copy(
+                    fontWeight = if (row.isDeviated) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = observedColor,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.width(46.dp)
+            )
+        }
     }
 }
 
@@ -442,11 +464,15 @@ private fun TuningBarCanvas(
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
         val padX = 5.dp.toPx()
         val usableWidth = (size.width - padX * 2f).coerceAtLeast(1f)
         val centerY = size.height * 0.5f
 
-        fun normToX(norm: Float): Float = padX + norm.coerceIn(0f, 1f) * usableWidth
+        fun normToX(norm: Float): Float {
+            val safeNorm = if (!norm.isFinite()) 0.5f else norm
+            return padX + safeNorm.coerceIn(0f, 1f) * usableWidth
+        }
 
         val hairlineStroke = 1.dp.toPx()
         val centerX = normToX(0.5f)
