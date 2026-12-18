@@ -185,7 +185,7 @@ object MacroFeedbackGenerator {
         val scorePartOrder = score?.parts.orEmpty()
             .mapIndexed { idx, part -> part.name.trim().lowercase(Locale.ROOT) to idx }
             .toMap()
-        val allowPartAttribution = mode == AnalysisMode.SCORE_GUIDED || score != null
+        val allowPartAttribution = mode == AnalysisMode.SCORE_GUIDED
 
         val rehearsalSections = buildRehearsalSections(score, totalMeasures)
         val phaseBounds = buildPhaseBounds(totalMeasures)
@@ -317,7 +317,7 @@ object MacroFeedbackGenerator {
             return listOf(PhaseBound(nameJa = "全曲", startMeasure = 1, endMeasure = totalMeasures))
         }
         val p1 = totalMeasures / 3
-        val p2 = (totalMeasures * 2) / 3
+        val p2 = ((totalMeasures.toLong() * 2L) / 3L).toInt()
         return listOf(
             PhaseBound(nameJa = "序盤", startMeasure = 1, endMeasure = p1),
             PhaseBound(nameJa = "中盤", startMeasure = p1 + 1, endMeasure = p2),
@@ -373,7 +373,7 @@ object MacroFeedbackGenerator {
         val finiteBpms = metrics.mapNotNull { it.localBpm }
         val medianBpm = medianOrNull(finiteBpms)
         val bpmDiffPct = if (medianBpm != null && referenceBpm != null && referenceBpm > 0.0) {
-            (medianBpm - referenceBpm) / referenceBpm * 100.0
+            ((medianBpm - referenceBpm) / referenceBpm * 100.0).takeIf { it.isFinite() }
         } else {
             null
         }
@@ -554,7 +554,7 @@ object MacroFeedbackGenerator {
             val labelJa = when {
                 markLabel != null -> "[$markLabel] $rangeText"
                 phaseProfiles.size > 1 -> {
-                    val mid = (startM + endM) / 2
+                    val mid = startM + (endM - startM) / 2
                     val phase = phaseProfiles.firstOrNull { mid in it.startMeasure..it.endMeasure }
                         ?: phaseProfiles.last()
                     "${phase.phaseNameJa}（$rangeText）"
@@ -879,7 +879,7 @@ object MacroFeedbackGenerator {
         }
 
         val overallBpmDiffPct = if (averageBpm != null && expectedBpm != null && expectedBpm > 0.0) {
-            (averageBpm - expectedBpm) / expectedBpm * 100.0
+            ((averageBpm - expectedBpm) / expectedBpm * 100.0).takeIf { it.isFinite() }
         } else {
             null
         }
@@ -986,10 +986,10 @@ object MacroFeedbackGenerator {
         }
 
         if (allIssues.isNotEmpty()) {
-            val minCleanRun = maxOf(4, totalMeasures / 12)
+            val minCleanRun = maxOf(4, totalMeasures / 12).toLong()
             val issueMeasures = allIssues.map { it.measureNumber }.toSet()
             val zeroStretch = findLongestCleanStretch(totalMeasures, issueMeasures)
-            if (zeroStretch != null && (zeroStretch.second - zeroStretch.first + 1) >= minCleanRun) {
+            if (zeroStretch != null && (zeroStretch.second.toLong() - zeroStretch.first.toLong() + 1L) >= minCleanRun) {
                 val rangeText = ClinicFormatters.formatMeasureRange(zeroStretch.first, zeroStretch.second)
                 out.add("${rangeText}は指摘がなく安定して歌えています")
             } else {
@@ -998,7 +998,7 @@ object MacroFeedbackGenerator {
                     .map { it.measureNumber }
                     .toSet()
                 val noCritStretch = findLongestCleanStretch(totalMeasures, critMeasures)
-                if (noCritStretch != null && (noCritStretch.second - noCritStretch.first + 1) >= minCleanRun) {
+                if (noCritStretch != null && (noCritStretch.second.toLong() - noCritStretch.first.toLong() + 1L) >= minCleanRun) {
                     val rangeText = ClinicFormatters.formatMeasureRange(noCritStretch.first, noCritStretch.second)
                     out.add("${rangeText}は重大な乱れがなく安定して歌えています")
                 }
@@ -1012,8 +1012,8 @@ object MacroFeedbackGenerator {
         }
 
         if (averageBpm != null && expectedBpm != null && expectedBpm > 0.0) {
-            val diffPct = abs(averageBpm - expectedBpm) / expectedBpm * 100.0
-            if (diffPct <= TEMPO_STABLE_PCT) {
+            val diffPct = (abs(averageBpm - expectedBpm) / expectedBpm * 100.0).takeIf { it.isFinite() }
+            if (diffPct != null && diffPct <= TEMPO_STABLE_PCT) {
                 out.add(
                     "平均テンポは ${ClinicFormatters.formatBpm(averageBpm)}（基準 ${ClinicFormatters.formatBpm(expectedBpm)}）と大きく崩れていません"
                 )
@@ -1255,25 +1255,44 @@ object MacroFeedbackGenerator {
         totalMeasures: Int,
         excludedMeasures: Set<Int>
     ): Pair<Int, Int>? {
+        if (totalMeasures < 1) return null
+        val sortedExcluded = excludedMeasures
+            .asSequence()
+            .filter { it in 1..totalMeasures }
+            .sorted()
+            .toList()
+        if (sortedExcluded.isEmpty()) return 1 to totalMeasures
+
         var bestStart = -1
         var bestEnd = -1
-        var bestLen = 0
-        var runStart = -1
+        var bestLen = 0L
+        var runStart = 1L
+        val totalLong = totalMeasures.toLong()
 
-        for (m in 1..totalMeasures) {
-            if (m !in excludedMeasures) {
-                if (runStart == -1) runStart = m
-                val len = m - runStart + 1
+        for (ex in sortedExcluded) {
+            val exLong = ex.toLong()
+            if (exLong > runStart) {
+                val endLong = exLong - 1L
+                val len = endLong - runStart + 1L
                 if (len > bestLen) {
                     bestLen = len
-                    bestStart = runStart
-                    bestEnd = m
+                    bestStart = runStart.toInt()
+                    bestEnd = endLong.toInt()
                 }
-            } else {
-                runStart = -1
+            }
+            runStart = exLong + 1L
+        }
+
+        if (runStart <= totalLong) {
+            val len = totalLong - runStart + 1L
+            if (len > bestLen) {
+                bestLen = len
+                bestStart = runStart.toInt()
+                bestEnd = totalMeasures
             }
         }
-        return if (bestLen > 0) bestStart to bestEnd else null
+
+        return if (bestLen > 0L) bestStart to bestEnd else null
     }
 
     private fun tempoPctOf(issue: RawIssueMetric, referenceBpm: Double?): Double? {
@@ -1300,7 +1319,7 @@ object MacroFeedbackGenerator {
         return if (sorted.size % 2 == 1) {
             sorted[mid]
         } else {
-            0.5 * (sorted[mid - 1] + sorted[mid])
+            0.5 * sorted[mid - 1] + 0.5 * sorted[mid]
         }
     }
 }

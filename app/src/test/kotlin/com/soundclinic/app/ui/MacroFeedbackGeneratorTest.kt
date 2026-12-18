@@ -402,4 +402,139 @@ class MacroFeedbackGeneratorTest {
         assertFalse("Must never leak Infinity into Japanese text", rawSummary.pitchInsight.narrativeJa.contains("Infinity"))
         assertFalse("Must never leak NaN into rhythm text", rawSummary.rhythmInsight.narrativeJa.contains("NaN"))
     }
+
+    @Test
+    fun phasePartitioningAndOverflowSafety_cover5_6_7_8_201AndIntMaxValueMeasures() {
+        // 1. totalMeasures = 5 (< 6 -> single phase 全曲)
+        val s5 = MacroFeedbackGenerator.generate(
+            report(totalMeasures = 5, issues = emptyList(), diagnostics = emptyList()),
+            score = null
+        )
+        assertNoForbiddenTerminology(s5)
+        assertEquals(1, s5.phaseProfiles.size)
+        assertEquals("全曲", s5.phaseProfiles[0].phaseNameJa)
+        assertEquals(1, s5.phaseProfiles[0].startMeasure)
+        assertEquals(5, s5.phaseProfiles[0].endMeasure)
+
+        // 2. totalMeasures = 6, 7, 8, 201 -> exact contiguous non-overlapping 3-phase coverage
+        for (total in listOf(6, 7, 8, 201)) {
+            val summary = MacroFeedbackGenerator.generate(
+                report(
+                    totalMeasures = total,
+                    issues = listOf(
+                        issue("h-$total", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.WARNING, total / 2, deviationCents = -25.0)
+                    ),
+                    diagnostics = emptyList()
+                ),
+                score = null
+            )
+            assertNoForbiddenTerminology(summary)
+            assertEquals("Expected 3 phases for totalMeasures=$total", 3, summary.phaseProfiles.size)
+            val p0 = summary.phaseProfiles[0]
+            val p1 = summary.phaseProfiles[1]
+            val p2 = summary.phaseProfiles[2]
+            assertEquals(1, p0.startMeasure)
+            assertEquals(p0.endMeasure + 1, p1.startMeasure)
+            assertEquals(p1.endMeasure + 1, p2.startMeasure)
+            assertEquals(total, p2.endMeasure)
+            assertTrue(p0.startMeasure <= p0.endMeasure)
+            assertTrue(p1.startMeasure <= p1.endMeasure)
+            assertTrue(p2.startMeasure <= p2.endMeasure)
+        }
+
+        // 3. Int.MAX_VALUE without issues and with issues (including Int.MAX_VALUE & mid-range cluster)
+        val startNs = System.nanoTime()
+        val maxClean = MacroFeedbackGenerator.generate(
+            report(totalMeasures = Int.MAX_VALUE, issues = emptyList(), diagnostics = emptyList()),
+            score = null
+        )
+        val maxWithIssues = MacroFeedbackGenerator.generate(
+            report(
+                totalMeasures = Int.MAX_VALUE,
+                issues = listOf(
+                    issue("mid-1", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.CRITICAL, 1_100_000_000, deviationCents = -35.0),
+                    issue("mid-2", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.WARNING, 1_100_000_005, deviationCents = -30.0),
+                    issue("edge-max", IssueCategory.RHYTHM, IssueType.RHYTHM_RUSHING, IssueSeverity.WARNING, Int.MAX_VALUE, localBpm = 132.0, expectedBpm = 120.0)
+                ),
+                diagnostics = emptyList()
+            ),
+            score = null
+        )
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("Int.MAX_VALUE macro generation must finish in < 500ms, took ${elapsedMs}ms", elapsedMs < 500L)
+
+        for (summary in listOf(maxClean, maxWithIssues)) {
+            assertNoForbiddenTerminology(summary)
+            assertEquals(3, summary.phaseProfiles.size)
+            val p0 = summary.phaseProfiles[0]
+            val p1 = summary.phaseProfiles[1]
+            val p2 = summary.phaseProfiles[2]
+            assertEquals(1, p0.startMeasure)
+            assertEquals(p0.endMeasure + 1, p1.startMeasure)
+            assertEquals(p1.endMeasure + 1, p2.startMeasure)
+            assertEquals(Int.MAX_VALUE, p2.endMeasure)
+            assertTrue(p0.startMeasure < p0.endMeasure)
+            assertTrue(p1.startMeasure < p1.endMeasure)
+            assertTrue(p2.startMeasure < p2.endMeasure)
+            for (phase in summary.phaseProfiles) {
+                assertFalse("Phase range must never contain '0小節': ${phase.measureRangeLabel}", phase.measureRangeLabel.startsWith("0小節"))
+                assertFalse("Phase range must never contain negative measure: ${phase.measureRangeLabel}", phase.measureRangeLabel.contains("-"))
+            }
+        }
+
+        // Verify mid-range cluster (1_100_000_000..1_100_000_005) classifies as 中盤 without Int overflow
+        val midCluster = maxWithIssues.pitchInsight.hotspotZones.first()
+        assertEquals(1_100_000_000, midCluster.startMeasure)
+        assertEquals(1_100_000_005, midCluster.endMeasure)
+        assertTrue("Expected 中盤 label for mid-range Int.MAX_VALUE cluster, got: ${midCluster.labelJa}", midCluster.labelJa.startsWith("中盤（"))
+
+        // Also test wide cluster 1_100_000_000..1_200_000_000 via rehearsal mark-free wide span:
+        // two points in the middle third verifying startM + (endM - startM) / 2 avoids (startM + endM) overflow
+        val wideMidSummary = MacroFeedbackGenerator.generateFromRaw(
+            mode = AnalysisMode.SCORE_GUIDED,
+            reportedTotalMeasures = Int.MAX_VALUE,
+            issues = listOf(
+                RawIssueMetric(IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.CRITICAL, 1_100_000_000, deviationCents = -30.0),
+                RawIssueMetric(IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.CRITICAL, 1_200_000_000, deviationCents = -30.0)
+            ),
+            measureMetrics = emptyList(),
+            score = ScoreDocument(
+                title = "Wide Span Score",
+                format = ScoreFormat.MUSIC_XML,
+                parts = listOf(ScorePart("P1", "Lead", "Lead")),
+                measures = listOf(
+                    MeasureInfo(1, 0.0, 2.0, TimeSignature(4, 4), 120.0),
+                    MeasureInfo(Int.MAX_VALUE, 10.0, 2.0, TimeSignature(4, 4), 120.0)
+                ),
+                notes = emptyList(),
+                totalDurationSec = 12.0
+            )
+        )
+        assertNoForbiddenTerminology(wideMidSummary)
+        assertTrue(
+            "All clusters in 1.1B..1.2B must classify as 中盤, got: ${wideMidSummary.pitchInsight.hotspotZones.map { it.labelJa }}",
+            wideMidSummary.pitchInsight.hotspotZones.all { it.labelJa.startsWith("中盤（") }
+        )
+
+        // Verify AUDIO_ONLY_WITH_PDF never exposes part attribution even if a score object is accidentally supplied
+        val pdfOnlySummary = MacroFeedbackGenerator.generate(
+            report(
+                mode = AnalysisMode.AUDIO_ONLY_WITH_PDF,
+                totalMeasures = 12,
+                issues = listOf(
+                    issue("pdf-1", IssueCategory.HARMONY, IssueType.HARMONY_FLAT, IssueSeverity.WARNING, 4, deviationCents = -25.0, attributedParts = listOf("Lead"))
+                ),
+                diagnostics = emptyList()
+            ),
+            score = ScoreDocument(
+                title = "PDF Mode",
+                format = ScoreFormat.PDF,
+                parts = listOf(ScorePart("P1", "Lead", "Lead")),
+                measures = emptyList(),
+                notes = emptyList(),
+                totalDurationSec = 12.0
+            )
+        )
+        assertNull(pdfOnlySummary.pitchInsight.vulnerablePartsJa)
+    }
 }
