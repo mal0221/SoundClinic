@@ -4,6 +4,7 @@ import android.app.Application
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Environment
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.soundclinic.app.audio.AbAudioPlayer
@@ -21,9 +22,11 @@ import com.soundclinic.app.ui.state.FeedbackTab
 import com.soundclinic.app.ui.state.ImportedScoreSummary
 import com.soundclinic.app.ui.state.PlaybackSourceUi
 import com.soundclinic.model.AnalysisProgress
+import com.soundclinic.model.AnalysisReport
 import com.soundclinic.model.AnalysisStage
 import com.soundclinic.model.AudioBuffer
 import com.soundclinic.model.ClinicIssue
+import com.soundclinic.model.IssueCategory
 import com.soundclinic.model.MusicTheoryUtil
 import com.soundclinic.model.ScoreDocument
 import com.soundclinic.model.ScoreFormat
@@ -36,6 +39,7 @@ import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +81,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
 
     private val pdfOpMutex = Mutex()
     private val recorderMutex = Mutex()
+    private val playbackLaunchLock = Any()
     private val isRecorderTransitioning = AtomicBoolean(false)
     private val isFinalizingRecording = AtomicBoolean(false)
 
@@ -778,7 +783,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         refreshSampleAvailability()
 
         if (autoAnalyze && activeAudioSource != null && loadErrors.isEmpty()) {
-            startAnalysis()
+            startAnalysisInternal(fromSampleLoader = true)
         }
     }
 
@@ -795,9 +800,23 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startAnalysis() {
-        // Guard against double-taps while an analysis run is already active.
+        startAnalysisInternal(fromSampleLoader = false)
+    }
+
+    private fun startAnalysisInternal(fromSampleLoader: Boolean) {
+        // Guard against double-taps, in-flight imports/sample loads, and active recording.
         if (analysisJob?.isActive == true) return
-        if (_uiState.value.recorder.isRecording || isRecorderTransitioning.get() || isFinalizingRecording.get()) {
+        if (scoreImportJob?.isActive == true ||
+            audioImportJob?.isActive == true ||
+            (!fromSampleLoader && sampleLoadJob?.isActive == true)
+        ) {
+            return
+        }
+        if (_uiState.value.recorder.isRecording ||
+            recorder.state.value.isRecording ||
+            isRecorderTransitioning.get() ||
+            isFinalizingRecording.get()
+        ) {
             showError("録音を停止して保存が完了してから解析を開始してください。")
             return
         }
@@ -895,6 +914,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 if (latestPdfCount > 0) {
                     selectPdfPage(0)
                 }
+                logAnalysisSummary(outcome.report)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1027,15 +1047,17 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectPlaybackSource(source: PlaybackSourceUi) {
-        val effectiveSource = if (source == PlaybackSourceUi.REFERENCE && _uiState.value.scoreDocument == null) {
-            PlaybackSourceUi.RECORDING
-        } else {
-            source
+        synchronized(playbackLaunchLock) {
+            val effectiveSource = if (source == PlaybackSourceUi.REFERENCE && _uiState.value.scoreDocument == null) {
+                PlaybackSourceUi.RECORDING
+            } else {
+                source
+            }
+            _uiState.update { current ->
+                current.copy(playback = current.playback.copy(source = effectiveSource))
+            }
+            player.switchMode(effectiveSource.toAudioSource())
         }
-        _uiState.update { current ->
-            current.copy(playback = current.playback.copy(source = effectiveSource))
-        }
-        player.switchMode(effectiveSource.toAudioSource())
     }
 
     fun selectSoloPart(partId: String?) {
@@ -1080,11 +1102,13 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     private fun isAnalysisRunning(): Boolean = analysisJob?.isActive == true
 
     private fun stopAndResetPlayback() {
-        playbackSessionId.incrementAndGet()
-        playbackPrepJob?.cancel()
-        playbackPrepJob = null
-        activePlaybackWindow = null
-        player.stop()
+        synchronized(playbackLaunchLock) {
+            playbackSessionId.incrementAndGet()
+            playbackPrepJob?.cancel()
+            playbackPrepJob = null
+            activePlaybackWindow = null
+            player.stop()
+        }
     }
 
     private fun observeRecorderState() {
@@ -1161,15 +1185,12 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val initialSource = if (scoreDoc != null) {
-            state.playback.source
-        } else {
-            PlaybackSourceUi.RECORDING
-        }
         val soloPartId = state.playback.soloPartId
 
-        playbackPrepJob?.cancel()
-        val sessionId = playbackSessionId.incrementAndGet()
+        val sessionId = synchronized(playbackLaunchLock) {
+            playbackPrepJob?.cancel()
+            playbackSessionId.incrementAndGet()
+        }
         playbackPrepJob = viewModelScope.launch(Dispatchers.Default) {
             try {
                 val referenceSamples = if (scoreDoc != null && window.scoreEndSec > window.scoreStartSec) {
@@ -1186,19 +1207,26 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 ensureActive()
-                if (sessionId != playbackSessionId.get()) return@launch
-
-                activePlaybackWindow = window
-                player.playSegment(
-                    recordingSamples = audio16k.samples,
-                    recordingRate = audio16k.sampleRate,
-                    referenceSamples = referenceSamples,
-                    referenceRate = REFERENCE_SAMPLE_RATE,
-                    startSec = window.audioStartSec,
-                    endSec = window.audioEndSec,
-                    initialMode = initialSource.toAudioSource(),
-                    loop = true
-                )
+                synchronized(playbackLaunchLock) {
+                    if (sessionId == playbackSessionId.get()) {
+                        val currentPlaybackSource = if (scoreDoc != null) {
+                            _uiState.value.playback.source
+                        } else {
+                            PlaybackSourceUi.RECORDING
+                        }
+                        activePlaybackWindow = window
+                        player.playSegment(
+                            recordingSamples = audio16k.samples,
+                            recordingRate = audio16k.sampleRate,
+                            referenceSamples = referenceSamples,
+                            referenceRate = REFERENCE_SAMPLE_RATE,
+                            startSec = window.audioStartSec,
+                            endSec = window.audioEndSec,
+                            initialMode = currentPlaybackSource.toAudioSource(),
+                            loop = true
+                        )
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1224,21 +1252,25 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun extractAllPdfGrayscalePages(pageCount: Int): List<GrayscalePage> {
-        val pages = ArrayList<GrayscalePage>(pageCount)
-        for (pageIndex in 0 until pageCount) {
-            val data = pdfRepository.extractGrayscaleLuma(pageIndex)
-            pages.add(
-                GrayscalePage(
-                    pageIndex = data.pageIndex,
-                    width = data.width,
-                    height = data.height,
-                    luma = data.luma
+    private suspend fun extractAllPdfGrayscalePages(pageCount: Int): List<GrayscalePage> =
+        pdfOpMutex.withLock {
+            val safePageCount = minOf(pageCount, pdfRepository.pageCount)
+            if (safePageCount <= 0) return@withLock emptyList()
+            val pages = ArrayList<GrayscalePage>(safePageCount)
+            for (pageIndex in 0 until safePageCount) {
+                coroutineContext.ensureActive()
+                val data = pdfRepository.extractGrayscaleLuma(pageIndex)
+                pages.add(
+                    GrayscalePage(
+                        pageIndex = data.pageIndex,
+                        width = data.width,
+                        height = data.height,
+                        luma = data.luma
+                    )
                 )
-            )
+            }
+            pages
         }
-        return pages
-    }
 
     private suspend fun decodeActiveAudio(source: AudioSourceRef): AudioBuffer {
         val cached = preDecodedAudio
@@ -1379,6 +1411,24 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         PlaybackSource.REFERENCE -> PlaybackSourceUi.REFERENCE
     }
 
+    private fun logAnalysisSummary(report: AnalysisReport) {
+        val harmonyCount = report.issues.count { it.category == IssueCategory.HARMONY }
+        val rhythmCount = report.issues.count { it.category == IssueCategory.RHYTHM }
+        val confidenceText = String.format(Locale.US, "%.3f", report.alignmentConfidence)
+        val driftText = report.overallPitchDriftCents?.let { String.format(Locale.US, "%.2f", it) } ?: "null"
+        val avgBpmText = report.averageBpm?.let { String.format(Locale.US, "%.2f", it) } ?: "null"
+        val expectedBpmText = report.expectedBpm?.let { String.format(Locale.US, "%.2f", it) } ?: "null"
+        runCatching {
+            Log.i(
+                E2E_LOG_TAG,
+                "ANALYSIS_DONE mode=${report.mode} durationMs=${report.analysisDurationMs} " +
+                    "alignmentConfidence=$confidenceText totalMeasures=${report.totalMeasures} " +
+                    "issues=${report.issues.size} harmonyCount=$harmonyCount rhythmCount=$rhythmCount " +
+                    "driftCents=$driftText avgBpm=$avgBpmText expectedBpm=$expectedBpmText"
+            )
+        }
+    }
+
     private fun showError(messageJa: String) {
         _uiState.update { it.copy(errorMessageJa = messageJa) }
     }
@@ -1404,5 +1454,6 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         private const val RECORDINGS_SUBDIR: String = "recordings"
         private const val SAMPLES_DIR_NAME: String = "samples"
         private const val SHARED_DOWNLOAD_SAMPLES_NAME: String = "SoundClinicSamples"
+        private const val E2E_LOG_TAG: String = "SoundClinicE2E"
     }
 }

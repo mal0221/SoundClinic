@@ -140,8 +140,10 @@ class AbAudioPlayer(
      * a 5 ms zero-click crossfade while preserving the exact timeline position.
      */
     fun switchMode(mode: PlaybackSource) {
-        targetMode.set(mode)
-        _state.update { it.copy(mode = mode) }
+        synchronized(controlLock) {
+            targetMode.set(mode)
+            _state.update { it.copy(mode = mode) }
+        }
     }
 
     /** Stops playback and releases the active [AudioTrack]. */
@@ -252,6 +254,7 @@ class AbAudioPlayer(
         val edgeFadeFrames = (outputRate * EDGE_FADE_DURATION_SEC).toInt().coerceAtMost(totalFrames / 4)
         var currentMix = if (initialMode == PlaybackSource.REFERENCE) 1f else 0f
         var frameOffset = 0
+        var writtenFrames = 0L
         var completedNaturally = false
 
         try {
@@ -309,6 +312,7 @@ class AbAudioPlayer(
 
                 val written = audioTrack.write(mixBuffer, 0, framesToRender, AudioTrack.WRITE_BLOCKING)
                 if (written < 0) break
+                writtenFrames += written.toLong()
 
                 val currentPosSec = (startSec + frameOffset.toDouble() / outputRate.toDouble())
                     .coerceIn(startSec, endSec)
@@ -343,7 +347,6 @@ class AbAudioPlayer(
                 val bufferDurationMs = (bufferFrames * 1000L) / outputRate.toLong()
                 val maxDrainMs = bufferDurationMs + TAIL_DRAIN_GRACE_MS
                 val deadlineNs = System.nanoTime() + maxDrainMs * 1_000_000L
-                val targetFrames = totalFrames.toLong()
 
                 while (
                     isActive &&
@@ -355,11 +358,11 @@ class AbAudioPlayer(
                         if (sessionCounter.get() != sessionId || isReleased.get()) {
                             true
                         } else {
-                            val playState = runCatching { audioTrack.playState }
-                                .getOrDefault(AudioTrack.PLAYSTATE_STOPPED)
+                            // Android transitions mPlayState to PLAYSTATE_STOPPED immediately on stop()
+                            // while buffered tail audio is still draining, so poll playbackHeadPosition only.
                             val headPos = runCatching { audioTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }
-                                .getOrDefault(targetFrames)
-                            headPos >= targetFrames || playState == AudioTrack.PLAYSTATE_STOPPED
+                                .getOrDefault(writtenFrames)
+                            headPos >= writtenFrames
                         }
                     }
                     if (drained) break

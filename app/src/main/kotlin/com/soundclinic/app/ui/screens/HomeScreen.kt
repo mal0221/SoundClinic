@@ -347,8 +347,13 @@ private fun ScoreBandContent(
                         .background(SwissColors.Ink)
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
+                val metadataText = if (summary.hasPdf && summary.partCount == 0 && summary.measureCount == 0) {
+                    "PDF原譜のみ（音響単独診断）"
+                } else {
+                    "${summary.partCount}パート / ${summary.measureCount}小節"
+                }
                 Text(
-                    text = "${summary.partCount}パート / ${summary.measureCount}小節",
+                    text = metadataText,
                     style = MaterialTheme.typography.labelMedium.tabular(),
                     color = SwissColors.Ink
                 )
