@@ -13,6 +13,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.parsers.ParserConfigurationException
 
 /**
  * Shared ZIP and XML security utilities for score parsers.
@@ -164,7 +165,10 @@ internal object ScoreIoSecurity {
      *   plus null-stripped raw byte scan to reject any `<!ENTITY` or internal DTD subset (`<!DOCTYPE ... [`).
      * - Disables external general entities, external parameter entities, and external DTD loading.
      */
-    fun parseXmlSecurely(xmlBytes: ByteArray): Document {
+    fun parseXmlSecurely(
+        xmlBytes: ByteArray,
+        factoryProvider: () -> DocumentBuilderFactory = { DocumentBuilderFactory.newInstance() }
+    ): Document {
         if (xmlBytes.isEmpty()) {
             throw ScoreParseException("XML content is empty")
         }
@@ -185,17 +189,17 @@ internal object ScoreIoSecurity {
         }
 
         try {
-            val factory = DocumentBuilderFactory.newInstance().apply {
+            val factory = factoryProvider().apply {
                 isNamespaceAware = false
-                isXIncludeAware = false
+                tryDisableXInclude()
                 isExpandEntityReferences = false
-                setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
-                setFeature("http://apache.org/xml/features/disallow-doctype-decl", false)
-                setFeature("http://xml.org/sax/features/external-general-entities", false)
-                setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-                setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
-                runCatching { setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "") }
-                runCatching { setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "") }
+                trySetFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+                trySetFeature("http://apache.org/xml/features/disallow-doctype-decl", false)
+                trySetFeature("http://xml.org/sax/features/external-general-entities", false)
+                trySetFeature("http://xml.org/sax/features/external-parameter-entities", false)
+                trySetFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+                trySetAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
+                trySetAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
             }
 
             val builder = factory.newDocumentBuilder()
@@ -212,6 +216,38 @@ internal object ScoreIoSecurity {
             throw e
         } catch (e: Exception) {
             throw ScoreParseException("Malformed XML score document: ${e.message}", e)
+        }
+    }
+
+    private fun DocumentBuilderFactory.tryDisableXInclude() {
+        try {
+            isXIncludeAware = false
+        } catch (_: UnsupportedOperationException) {
+            // Android ART Harmony DocumentBuilderFactoryImpl does not implement XInclude and throws here.
+        } catch (_: IllegalArgumentException) {
+            // Unsupported parser configuration.
+        }
+    }
+
+    private fun DocumentBuilderFactory.trySetFeature(name: String, value: Boolean) {
+        try {
+            setFeature(name, value)
+        } catch (_: ParserConfigurationException) {
+            // Feature unsupported by the active JAXP provider (e.g. Android Harmony Expat).
+        } catch (_: UnsupportedOperationException) {
+            // Feature setter unsupported by the active JAXP provider.
+        } catch (_: IllegalArgumentException) {
+            // Feature name rejected by the active JAXP provider.
+        }
+    }
+
+    private fun DocumentBuilderFactory.trySetAttribute(name: String, value: Any) {
+        try {
+            setAttribute(name, value)
+        } catch (_: UnsupportedOperationException) {
+            // Attribute setter unsupported by the active JAXP provider.
+        } catch (_: IllegalArgumentException) {
+            // Attribute name rejected by the active JAXP provider.
         }
     }
 

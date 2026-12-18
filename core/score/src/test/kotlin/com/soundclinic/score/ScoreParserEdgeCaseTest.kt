@@ -6,11 +6,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.Normalizer
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import javax.xml.parsers.DocumentBuilder
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.parsers.ParserConfigurationException
 
 class ScoreParserEdgeCaseTest {
 
@@ -584,5 +589,143 @@ class ScoreParserEdgeCaseTest {
         """.trimIndent().toByteArray(Charsets.UTF_8)
 
         expectParseFailure { ScoreParser.parseMuseScore(stackedValidTupletsMscx, "stacked_tuplets.mscx") }
+    }
+
+    @Test
+    fun `handles tiny MusicXML page-width and page-height without coerceIn IllegalArgumentException`() {
+        val tinyPageXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <score-partwise version="4.0">
+              <defaults>
+                <page-layout>
+                  <page-height>1.5</page-height>
+                  <page-width>2</page-width>
+                  <page-margins type="both">
+                    <left-margin>50</left-margin>
+                    <right-margin>50</right-margin>
+                    <top-margin>50</top-margin>
+                    <bottom-margin>50</bottom-margin>
+                  </page-margins>
+                </page-layout>
+              </defaults>
+              <part-list><score-part id="P1"><part-name>Lead</part-name></score-part></part-list>
+              <part id="P1">
+                <measure number="1" width="1.2">
+                  <print>
+                    <system-layout>
+                      <system-margins><left-margin>10</left-margin><right-margin>10</right-margin></system-margins>
+                      <top-system-distance>5</top-system-distance>
+                    </system-layout>
+                  </print>
+                  <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+                  <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>
+                </measure>
+                <measure number="2" width="1.2">
+                  <print new-system="yes">
+                    <system-layout><system-distance>5</system-distance></system-layout>
+                  </print>
+                  <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration></note>
+                </measure>
+              </part>
+            </score-partwise>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val doc = ScoreParser.parseMusicXml(tinyPageXml, "tiny_page_dimensions.xml")
+        assertTrue(doc.hasExplicitPageLayout)
+        assertEquals(2, doc.pageLayouts.size)
+        for (box in doc.pageLayouts) {
+            assertTrue(box.leftNorm in 0f..1f && box.rightNorm in 0f..1f && box.rightNorm > box.leftNorm)
+            assertTrue(box.topNorm in 0f..1f && box.bottomNorm in 0f..1f && box.bottomNorm > box.topNorm)
+        }
+    }
+
+    @Test
+    fun `parseXmlSecurely survives Android ART Harmony UnsupportedOperationException and still blocks XXE and parses real samples`() {
+        val harmonyFactory = {
+            val delegate = DocumentBuilderFactory.newInstance()
+            object : DocumentBuilderFactory() {
+                override fun setXIncludeAware(state: Boolean) {
+                    throw UnsupportedOperationException(
+                        "This parser does not support specification \"Unknown\" version \"0.0\""
+                    )
+                }
+
+                override fun setFeature(name: String?, value: Boolean) {
+                    throw ParserConfigurationException("Feature not supported on Android Harmony: $name")
+                }
+
+                override fun getFeature(name: String?): Boolean = false
+
+                override fun setAttribute(name: String?, value: Any?) {
+                    throw IllegalArgumentException("Attribute not supported on Android Harmony: $name")
+                }
+
+                override fun getAttribute(name: String?): Any? = null
+
+                override fun newDocumentBuilder(): DocumentBuilder {
+                    delegate.isNamespaceAware = isNamespaceAware
+                    delegate.isExpandEntityReferences = isExpandEntityReferences
+                    return delegate.newDocumentBuilder()
+                }
+            }
+        }
+
+        // 1. Valid XML with MusicXML DOCTYPE parses cleanly even when Harmony rejects XInclude/features/attributes
+        val validXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
+            <score-partwise version="4.0"><part-list/><part id="P1"><measure number="1"/></part></score-partwise>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val parsed = ScoreIoSecurity.parseXmlSecurely(validXml, harmonyFactory)
+        assertEquals("score-partwise", parsed.documentElement.nodeName)
+
+        // 2. XXE entity declaration & internal DTD subset are STILL strictly blocked
+        val xxeXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE score-partwise [
+              <!ENTITY xxe SYSTEM "file:///etc/passwd">
+            ]>
+            <score-partwise version="4.0"><work><work-title>&xxe;</work-title></work></score-partwise>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        expectParseFailure { ScoreIoSecurity.parseXmlSecurely(xxeXml, harmonyFactory) }
+
+        val internalSubsetXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE score-partwise PUBLIC "bypass>" "http://example.com/fake.dtd" [
+              <!ELEMENT dummy EMPTY>
+            ]>
+            <score-partwise version="4.0"/>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        expectParseFailure { ScoreIoSecurity.parseXmlSecurely(internalSubsetXml, harmonyFactory) }
+
+        // 3. Real sample song .mxl & .mscz parse cleanly when sampleSong assets are present
+        val sampleDir = locateSampleDir()
+        val mxlFile = sampleDir?.let { File(it, "score/恥ずかしいか青春は.mxl") }
+        val msczFile = sampleDir?.let { File(it, "score/恥ずかしいか青春は.mscz") }
+        assumeTrue(
+            "Skipping real sample verification (sampleSong files not present)",
+            mxlFile != null && mxlFile.isFile && msczFile != null && msczFile.isFile
+        )
+
+        val mxlDoc = ScoreParser.parseAuto(mxlFile!!.readBytes(), mxlFile.name)
+        assertEquals(ScoreFormat.MUSIC_XML, mxlDoc.format)
+        assertEquals(7, mxlDoc.parts.size)
+        assertEquals(201, mxlDoc.measures.size)
+
+        val msczDoc = ScoreParser.parseAuto(msczFile!!.readBytes(), msczFile.name)
+        assertEquals(ScoreFormat.MUSESCORE, msczDoc.format)
+        assertEquals(7, msczDoc.parts.size)
+        assertEquals(201, msczDoc.measures.size)
+    }
+
+    private fun locateSampleDir(): File? {
+        var dir: File? = File(System.getProperty("user.dir")).canonicalFile
+        repeat(6) {
+            val current = dir ?: return null
+            val candidate = File(current, "input/sampleSong")
+            if (candidate.isDirectory) return candidate
+            dir = current.parentFile
+        }
+        return null
     }
 }

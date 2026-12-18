@@ -18,6 +18,9 @@ import kotlin.math.roundToInt
 internal object MusicXmlParser {
 
     private const val DEFAULT_TEMPO_BPM = 120.0
+    private const val DEFAULT_PAGE_WIDTH = 1200.0
+    private const val DEFAULT_PAGE_HEIGHT = 1700.0
+    private const val MIN_PAGE_DIMENSION_TENTHS = 10.0
     private val DEFAULT_TIME_SIG = TimeSignature(4, 4)
 
     private data class PageLayoutConfig(
@@ -311,8 +314,8 @@ internal object MusicXmlParser {
         val defaults = ScoreIoSecurity.firstChildByTag(root, "defaults")
         val pageLayout = defaults?.let { ScoreIoSecurity.firstChildByTag(it, "page-layout") }
             ?: return PageLayoutConfig(
-                pageWidth = 1200.0,
-                pageHeight = 1700.0,
+                pageWidth = DEFAULT_PAGE_WIDTH,
+                pageHeight = DEFAULT_PAGE_HEIGHT,
                 leftMargin = 80.0,
                 rightMargin = 80.0,
                 topMargin = 80.0,
@@ -321,19 +324,19 @@ internal object MusicXmlParser {
             )
 
         val pageWidth = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(pageLayout, "page-width"))
-            ?.takeIf { it > 0.0 && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS } ?: 1200.0
+            ?.takeIf { it >= MIN_PAGE_DIMENSION_TENTHS && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS } ?: DEFAULT_PAGE_WIDTH
         val pageHeight = ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(pageLayout, "page-height"))
-            ?.takeIf { it > 0.0 && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS } ?: 1700.0
+            ?.takeIf { it >= MIN_PAGE_DIMENSION_TENTHS && it <= ScoreIoSecurity.MAX_LAYOUT_TENTHS } ?: DEFAULT_PAGE_HEIGHT
 
         val marginsEl = ScoreIoSecurity.childElementsByTag(pageLayout, "page-margins").firstOrNull()
-        val leftMargin = marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "left-margin")) }
-            ?.coerceIn(0.0, pageWidth) ?: 80.0
-        val rightMargin = marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "right-margin")) }
-            ?.coerceIn(0.0, pageWidth) ?: 80.0
-        val topMargin = marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "top-margin")) }
-            ?.coerceIn(0.0, pageHeight) ?: 80.0
-        val bottomMargin = marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "bottom-margin")) }
-            ?.coerceIn(0.0, pageHeight) ?: 80.0
+        val leftMargin = (marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "left-margin")) } ?: 80.0)
+            .coerceIn(0.0, pageWidth)
+        val rightMargin = (marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "right-margin")) } ?: 80.0)
+            .coerceIn(0.0, pageWidth)
+        val topMargin = (marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "top-margin")) } ?: 80.0)
+            .coerceIn(0.0, pageHeight)
+        val bottomMargin = (marginsEl?.let { ScoreIoSecurity.parseFiniteDouble(ScoreIoSecurity.firstChildText(it, "bottom-margin")) } ?: 80.0)
+            .coerceIn(0.0, pageHeight)
 
         return PageLayoutConfig(
             pageWidth = pageWidth,
@@ -735,10 +738,13 @@ internal object MusicXmlParser {
         val boxes = ArrayList<MeasureLayoutBox>(models.size)
         val byPage = models.groupBy { it.pageIndex }
 
-        val pageWidth = pageConfig.pageWidth.coerceAtLeast(1.0)
-        val pageHeight = pageConfig.pageHeight.coerceAtLeast(1.0)
+        val pageWidth = pageConfig.pageWidth
+            .takeIf { it.isFinite() && it >= MIN_PAGE_DIMENSION_TENTHS } ?: DEFAULT_PAGE_WIDTH
+        val pageHeight = pageConfig.pageHeight
+            .takeIf { it.isFinite() && it >= MIN_PAGE_DIMENSION_TENTHS } ?: DEFAULT_PAGE_HEIGHT
         val usableTop = pageConfig.topMargin.coerceIn(0.0, pageHeight * 0.45)
-        val usableBottom = (pageHeight - pageConfig.bottomMargin).coerceIn(usableTop + 1.0, pageHeight)
+        val usableBottom = (pageHeight - pageConfig.bottomMargin)
+            .coerceIn(minOf(usableTop + 1.0, pageHeight), pageHeight)
         val usableHeight = (usableBottom - usableTop).coerceAtLeast(1.0)
 
         for ((pageIdx, pageMeasures) in byPage.entries.sortedBy { it.key }) {
@@ -775,7 +781,8 @@ internal object MusicXmlParser {
                 val sysLeftMargin = sysMeasures.firstNotNullOfOrNull { it.systemLeftMargin } ?: 0.0
                 val sysRightMargin = sysMeasures.firstNotNullOfOrNull { it.systemRightMargin } ?: 0.0
                 val leftStart = (pageConfig.leftMargin + sysLeftMargin).coerceIn(0.0, pageWidth * 0.8)
-                val rightEnd = (pageWidth - pageConfig.rightMargin - sysRightMargin).coerceIn(leftStart + 1.0, pageWidth)
+                val rightEnd = (pageWidth - pageConfig.rightMargin - sysRightMargin)
+                    .coerceIn(minOf(leftStart + 1.0, pageWidth), pageWidth)
                 val availableWidth = (rightEnd - leftStart).coerceAtLeast(1.0)
 
                 val rawWidths = sysMeasures.map { it.widthTenths ?: (availableWidth / sysMeasures.size) }
