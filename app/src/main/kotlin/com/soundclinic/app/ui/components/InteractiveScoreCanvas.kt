@@ -124,7 +124,7 @@ fun InteractiveScoreCanvas(
     var sectionJumpNonce by remember { mutableIntStateOf(0) }
     var sectionJumpMeasure by remember { mutableStateOf<Int?>(null) }
     val scrollScope = rememberCoroutineScope()
-    var lastAutoScrollTarget by remember { mutableIntStateOf(-1) }
+    var lastAutoScrollTarget by remember { mutableStateOf<Int?>(null) }
 
     // Smoothly bring newly selected measure or explicit section jump into view
     LaunchedEffect(selectedMeasureNumber, sectionJumpNonce, zoom) {
@@ -148,7 +148,7 @@ fun InteractiveScoreCanvas(
     val activePlayheadSec = playback.currentScorePlayheadSec ?: playback.currentSec
     LaunchedEffect(playback.isPlaying, activePlayheadSec) {
         if (!playback.isPlaying) {
-            lastAutoScrollTarget = -1
+            lastAutoScrollTarget = null
             return@LaunchedEffect
         }
         if (viewportWidthPx <= 0) return@LaunchedEffect
@@ -161,14 +161,17 @@ fun InteractiveScoreCanvas(
             val desired = (playX - viewportWidthPx * 0.18f)
                 .roundToInt()
                 .coerceIn(0, horizontalScroll.maxValue)
-            if (abs(desired - horizontalScroll.value) > 12 && abs(desired - lastAutoScrollTarget) > 36) {
+            val prevTarget = lastAutoScrollTarget
+            if (abs(desired - horizontalScroll.value) > 12 &&
+                (prevTarget == null || abs(desired - prevTarget) > 36)
+            ) {
                 lastAutoScrollTarget = desired
                 scrollScope.launch {
                     horizontalScroll.animateScrollTo(desired)
                 }
             }
         } else {
-            lastAutoScrollTarget = -1
+            lastAutoScrollTarget = null
         }
     }
 

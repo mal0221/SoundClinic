@@ -144,4 +144,18 @@ class AbAudioPlayerMixTest {
             1e-5f
         )
     }
+
+    @Test
+    fun targetGainsForPlaybackSource_fallsBackToRecordingWhenReferenceIsEmpty() {
+        for (mode in PlaybackSource.values()) {
+            val (recGain, refGain) = targetGainsForPlaybackSource(mode = mode, hasReference = false)
+            assertEquals("Mode $mode without reference must force recGain=1.0f", 1.0f, recGain, 1e-6f)
+            assertEquals("Mode $mode without reference must force refGain=0.0f", 0.0f, refGain, 1e-6f)
+            assertEquals(
+                0.75f,
+                mixPlaybackSamples(rec = 0.75f, ref = 0.0f, targetRecGain = recGain, targetRefGain = refGain),
+                1e-6f
+            )
+        }
+    }
 }

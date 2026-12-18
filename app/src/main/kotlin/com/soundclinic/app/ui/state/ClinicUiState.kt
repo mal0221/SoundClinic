@@ -71,6 +71,7 @@ data class PitchPipeUiState(
 /** Playback state shared between the score playhead, range loop bar, and MeasureDetailSheet controls. */
 data class PlaybackUiState(
     val isPlaying: Boolean = false,
+    val isRangeLoopActive: Boolean = false,
     val source: PlaybackSourceUi = PlaybackSourceUi.RECORDING,
     val currentSec: Double = 0.0,
     val selectedPartIds: Set<String> = emptySet(),

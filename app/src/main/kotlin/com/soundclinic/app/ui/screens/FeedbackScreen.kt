@@ -25,6 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -454,6 +456,7 @@ private fun MeasureRangeLoopBar(
 ) {
     val safeMax = maxMeasure.coerceAtLeast(1)
     val hasExplicitRange = playback.loopStartMeasure != null && playback.loopEndMeasure != null
+    val isRangePlaying = playback.isPlaying && playback.isRangeLoopActive
     val anchorMeasure = (selectedMeasureNumber ?: playback.loopStartMeasure ?: 1).coerceIn(1, safeMax)
     val startMeasure = (playback.loopStartMeasure ?: anchorMeasure).coerceIn(1, safeMax)
     val maxReachableEnd = minOf(safeMax, startMeasure + AnalysisCoordinator.MAX_LOOP_RANGE_MEASURES - 1)
@@ -484,15 +487,18 @@ private fun MeasureRangeLoopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Compact Play / Stop toggle (`▶` / `■`)
+        // Compact Play / Stop toggle
         Box(
             modifier = Modifier
-                .background(if (playback.isPlaying) SwissColors.SwissRed else SwissColors.Ink)
+                .semantics {
+                    contentDescription = if (isRangePlaying) "区間ループ再生を停止" else "区間ループ再生を開始"
+                }
+                .background(if (isRangePlaying) SwissColors.SwissRed else SwissColors.Ink)
                 .clickable(onClick = onToggleRangePlayback)
                 .padding(horizontal = 9.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (playback.isPlaying) {
+            if (isRangePlaying) {
                 StopIcon(color = SwissColors.White, size = 10.dp)
             } else {
                 PlayIcon(color = SwissColors.White, size = 10.dp)
@@ -503,9 +509,9 @@ private fun MeasureRangeLoopBar(
         Text(
             text = "区間ループ: ${ClinicFormatters.formatMeasureIndex(startMeasure)} 〜 ${ClinicFormatters.formatMeasureIndex(endMeasure)}",
             style = MaterialTheme.typography.labelMedium.tabular().copy(
-                fontWeight = if (hasExplicitRange || playback.isPlaying) FontWeight.Bold else FontWeight.Medium
+                fontWeight = if (hasExplicitRange || isRangePlaying) FontWeight.Bold else FontWeight.Medium
             ),
-            color = if (playback.isPlaying) SwissColors.SwissRed else SwissColors.Ink,
+            color = if (isRangePlaying) SwissColors.SwissRed else SwissColors.Ink,
             maxLines = 1,
             softWrap = false
         )
@@ -519,6 +525,7 @@ private fun MeasureRangeLoopBar(
         ) {
             Box(
                 modifier = Modifier
+                    .semantics { contentDescription = "ループ終了小節を1小節短くする" }
                     .clickable(enabled = canShrink) {
                         onSetLoopRange(startMeasure, (endMeasure - 1).coerceAtLeast(startMeasure))
                     }
@@ -538,6 +545,7 @@ private fun MeasureRangeLoopBar(
             )
             Box(
                 modifier = Modifier
+                    .semantics { contentDescription = "ループ終了小節を1小節延ばす" }
                     .clickable(enabled = canExpand) {
                         onSetLoopRange(startMeasure, (endMeasure + 1).coerceAtMost(maxReachableEnd))
                     }

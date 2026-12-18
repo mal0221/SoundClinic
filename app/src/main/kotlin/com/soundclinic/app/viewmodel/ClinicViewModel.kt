@@ -117,6 +117,9 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     private var isRangeLoopPlaybackActive: Boolean = false
 
+    @Volatile
+    private var lastAutoSyncedPdfMeasure: Int? = null
+
     private var scoreImportJob: Job? = null
     private var audioImportJob: Job? = null
     private var sampleLoadJob: Job? = null
@@ -971,6 +974,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         sessionOpenJob = null
         pitchPipe.stop()
         stopAndResetPlayback()
+        lastAutoSyncedPdfMeasure = null
         val runId = analysisRunId.incrementAndGet()
 
         val scoreDoc = _uiState.value.scoreDocument
@@ -1065,6 +1069,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                         ),
                         playback = current.playback.copy(
                             isPlaying = false,
+                            isRangeLoopActive = false,
                             source = if (outcome.scoreDocument != null) {
                                 current.playback.source
                             } else {
@@ -1288,6 +1293,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     selectedIssueId = null,
                     playback = current.playback.copy(
                         isPlaying = false,
+                        isRangeLoopActive = false,
                         currentSec = 0.0,
                         selectedPartIds = emptySet(),
                         loopStartMeasure = null,
@@ -1317,6 +1323,9 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     // -------------------------------------------------------------------------
 
     fun selectFeedbackTab(tab: FeedbackTab) {
+        if (tab == FeedbackTab.PDF_OVERLAY) {
+            lastAutoSyncedPdfMeasure = null
+        }
         _uiState.update { it.copy(activeFeedbackTab = tab) }
         if (tab == FeedbackTab.PDF_OVERLAY &&
             !_uiState.value.isArchivedReport &&
@@ -1600,16 +1609,19 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
             playbackPrepJob = null
             activePlaybackWindow = null
             isRangeLoopPlaybackActive = false
+            lastAutoSyncedPdfMeasure = null
             player.stop()
         }
         _uiState.update { current ->
             if (current.playback.isPlaying ||
+                current.playback.isRangeLoopActive ||
                 current.playback.currentScorePlayheadSec != null ||
                 current.playback.currentPlayingMeasure != null
             ) {
                 current.copy(
                     playback = current.playback.copy(
                         isPlaying = false,
+                        isRangeLoopActive = false,
                         currentScorePlayheadSec = null,
                         currentPlayingMeasure = null
                     )
@@ -1653,10 +1665,12 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     null
                 }
+                val activeRangeFlag = isPlaying && isRangeLoopPlaybackActive
                 _uiState.update { current ->
                     current.copy(
                         playback = current.playback.copy(
                             isPlaying = isPlaying,
+                            isRangeLoopActive = activeRangeFlag,
                             source = playState.mode.toUiSource(),
                             currentSec = scoreCursorSec,
                             speed = playState.speed,
@@ -1665,10 +1679,14 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     )
                 }
-                if (isPlaying &&
+                if (!isPlaying) {
+                    lastAutoSyncedPdfMeasure = null
+                } else if (
                     playingMeasure != null &&
-                    _uiState.value.activeFeedbackTab == FeedbackTab.PDF_OVERLAY
+                    _uiState.value.activeFeedbackTab == FeedbackTab.PDF_OVERLAY &&
+                    playingMeasure != lastAutoSyncedPdfMeasure
                 ) {
+                    lastAutoSyncedPdfMeasure = playingMeasure
                     syncPdfPageForMeasure(playingMeasure)
                 }
             }
@@ -1834,7 +1852,6 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
 
         val sessionId = synchronized(playbackLaunchLock) {
             playbackPrepJob?.cancel()
-            isRangeLoopPlaybackActive = rangeLoopMode
             playbackSessionId.incrementAndGet()
         }
         playbackPrepJob = viewModelScope.launch(Dispatchers.Default) {
@@ -1854,7 +1871,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 ensureActive()
                 synchronized(playbackLaunchLock) {
                     if (sessionId == playbackSessionId.get()) {
-                        val currentPlaybackSource = if (scoreDoc != null) {
+                        val hasRefAudio = scoreDoc != null && referenceSamples.isNotEmpty()
+                        val currentPlaybackSource = if (hasRefAudio) {
                             _uiState.value.playback.source
                         } else {
                             PlaybackSourceUi.RECORDING
@@ -1862,6 +1880,15 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                         val currentSpeed = _uiState.value.playback.speed
                         activePlaybackWindow = window
                         isRangeLoopPlaybackActive = rangeLoopMode
+                        lastAutoSyncedPdfMeasure = null
+                        _uiState.update { current ->
+                            current.copy(
+                                playback = current.playback.copy(
+                                    isRangeLoopActive = rangeLoopMode,
+                                    source = currentPlaybackSource
+                                )
+                            )
+                        }
                         player.playSegment(
                             recordingSamples = audio16k.samples,
                             recordingRate = audio16k.sampleRate,
@@ -1871,7 +1898,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                             endSec = window.audioEndSec,
                             initialMode = currentPlaybackSource.toAudioSource(),
                             loop = true,
-                            playbackSpeed = currentSpeed
+                            playbackSpeed = currentSpeed,
+                            referenceStartsAtZero = true
                         )
                     }
                 }

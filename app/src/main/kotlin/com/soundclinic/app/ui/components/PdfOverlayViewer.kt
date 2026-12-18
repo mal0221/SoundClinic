@@ -591,14 +591,20 @@ fun PdfOverlayViewer(
                                 size = Size(rect.width + 3.dp.toPx(), rect.height + 3.dp.toPx()),
                                 style = Stroke(width = 3.dp.toPx())
                             )
-                            val liveLabel = "▶ ${ClinicFormatters.formatMeasureIndex(box.measureNumber)}"
+                            val liveLabel = "再生 ${ClinicFormatters.formatMeasureIndex(box.measureNumber)}"
                             val liveMeasured = textMeasurer.measure(liveLabel, tagStyleCritical)
                             val padX = 4.dp.toPx()
                             val padY = 1.dp.toPx()
                             val badgeW = liveMeasured.size.width + padX * 2
                             val badgeH = liveMeasured.size.height + padY * 2
-                            val badgeLeft = (rect.right - badgeW).coerceAtLeast(rect.left)
-                            val badgeTop = (rect.top - badgeH).coerceAtLeast(imgRect.top)
+                            val maxBadgeLeft = (imgRect.right - badgeW).coerceAtLeast(imgRect.left)
+                            val badgeLeft = (rect.right - badgeW).coerceIn(imgRect.left, maxBadgeLeft)
+                            // Offset below measure bottom when an issue tag occupies the top edge to avoid overlap.
+                            val badgeTop = if (boxIssues.isNotEmpty()) {
+                                rect.bottom.coerceAtMost((imgRect.bottom - badgeH).coerceAtLeast(imgRect.top))
+                            } else {
+                                (rect.top - badgeH).coerceAtLeast(imgRect.top)
+                            }
                             drawRect(
                                 color = SwissColors.SwissRed,
                                 topLeft = Offset(badgeLeft, badgeTop),

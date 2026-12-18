@@ -636,13 +636,7 @@ class AnalysisCoordinator(
     ): Pair<Double, Double> {
         if (maxAudioDur <= 0.0) return 0.0 to 0.0
 
-        val matchingIssues = report.issues.filter { it.measureNumber == measureNumber }
-        if (matchingIssues.isNotEmpty()) {
-            val start = matchingIssues.minOf { it.audioStartSec }
-            val end = matchingIssues.maxOf { it.audioEndSec }
-            return start to max(end, start + MIN_CORE_SPAN_SEC)
-        }
-
+        // Prefer alignmentCurve beat spans over narrow per-issue timestamps.
         val matchingPoints = report.alignmentCurve.filter { it.measureNumber == measureNumber }
         if (matchingPoints.isNotEmpty()) {
             val start = matchingPoints.minOf { it.audioSec }
@@ -653,6 +647,13 @@ class AnalysisCoordinator(
                 DEFAULT_MEASURE_FALLBACK_SEC
             }
             return start to max(end, start + measureSpan)
+        }
+
+        val matchingIssues = report.issues.filter { it.measureNumber == measureNumber }
+        if (matchingIssues.isNotEmpty()) {
+            val start = matchingIssues.minOf { it.audioStartSec }
+            val end = matchingIssues.maxOf { it.audioEndSec }
+            return start to max(end, start + MIN_CORE_SPAN_SEC)
         }
 
         if (report.totalMeasures > 0) {
