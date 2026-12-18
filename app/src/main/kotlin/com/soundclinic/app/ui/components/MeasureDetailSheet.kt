@@ -46,6 +46,7 @@ fun MeasureDetailSheet(
     parts: List<ScorePart>,
     hasScoreReference: Boolean,
     playback: PlaybackUiState,
+    playbackAvailable: Boolean = true,
     onSelectIssue: (ClinicIssue) -> Unit,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -211,90 +212,112 @@ fun MeasureDetailSheet(
 
         SwissHairlineDivider()
 
-        // One-Touch A/B Playback Bar (Recording <-> Reference)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SwissColors.NeutralSurface)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        // One-Touch A/B Playback Bar (Recording <-> Reference) or Archive Notice
+        if (!playbackAvailable) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SwissColors.NeutralSurface)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                SwissSolidButton(
-                    text = if (playback.isPlaying) "停止" else "再生",
-                    onClick = onTogglePlayPause,
-                    backgroundColor = if (playback.isPlaying) SwissColors.SwissRed else SwissColors.Ink,
-                    contentColor = SwissColors.White,
-                    leadingIcon = {
-                        if (playback.isPlaying) {
-                            StopIcon(color = SwissColors.White, size = 12.dp)
-                        } else {
-                            PlayIcon(color = SwissColors.White, size = 12.dp)
-                        }
-                    },
-                    modifier = Modifier.width(96.dp)
+                Text(
+                    text = "履歴アーカイブ閲覧モード",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink
                 )
-
-                if (hasScoreReference) {
-                    SwissSegmentedSwitch(
-                        items = listOf(
-                            PlaybackSourceUi.RECORDING to "録音",
-                            PlaybackSourceUi.REFERENCE to "お手本"
-                        ),
-                        selected = playback.source,
-                        onSelect = onSelectPlaybackSource,
-                        modifier = Modifier.weight(1f)
+                Text(
+                    text = "音声再生なし（診断レポートのみ保存）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SwissColors.InkSecondary
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SwissColors.NeutralSurface)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SwissSolidButton(
+                        text = if (playback.isPlaying) "停止" else "再生",
+                        onClick = onTogglePlayPause,
+                        backgroundColor = if (playback.isPlaying) SwissColors.SwissRed else SwissColors.Ink,
+                        contentColor = SwissColors.White,
+                        leadingIcon = {
+                            if (playback.isPlaying) {
+                                StopIcon(color = SwissColors.White, size = 12.dp)
+                            } else {
+                                PlayIcon(color = SwissColors.White, size = 12.dp)
+                            }
+                        },
+                        modifier = Modifier.width(96.dp)
                     )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .border(1.dp, SwissColors.Hairline)
-                            .background(SwissColors.White)
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Text(
-                            text = "録音再生（楽譜なし）",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = SwissColors.InkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+
+                    if (hasScoreReference) {
+                        SwissSegmentedSwitch(
+                            items = listOf(
+                                PlaybackSourceUi.RECORDING to "録音",
+                                PlaybackSourceUi.REFERENCE to "お手本"
+                            ),
+                            selected = playback.source,
+                            onSelect = onSelectPlaybackSource,
+                            modifier = Modifier.weight(1f)
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .border(1.dp, SwissColors.Hairline)
+                                .background(SwissColors.White)
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = "録音再生（楽譜なし）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SwissColors.InkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
-            }
 
-            // Optional part solo selector pills when listening to synthesized reference chord
-            if (hasScoreReference && playback.source == PlaybackSourceUi.REFERENCE && parts.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "ソロ",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SwissColors.InkSecondary
-                    )
-                    SwissFilterChip(
-                        label = "全パート",
-                        selected = playback.soloPartId == null,
-                        onClick = { onSelectSoloPart(null) }
-                    )
-                    parts.forEach { part ->
-                        SwissFilterChip(
-                            label = part.shortName.ifBlank { part.name },
-                            selected = playback.soloPartId == part.id,
-                            onClick = { onSelectSoloPart(part.id) }
+                // Optional part solo selector pills when listening to synthesized reference chord
+                if (hasScoreReference && playback.source == PlaybackSourceUi.REFERENCE && parts.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "ソロ",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SwissColors.InkSecondary
                         )
+                        SwissFilterChip(
+                            label = "全パート",
+                            selected = playback.soloPartId == null,
+                            onClick = { onSelectSoloPart(null) }
+                        )
+                        parts.forEach { part ->
+                            SwissFilterChip(
+                                label = part.shortName.ifBlank { part.name },
+                                selected = playback.soloPartId == part.id,
+                                onClick = { onSelectSoloPart(part.id) }
+                            )
+                        }
                     }
                 }
             }

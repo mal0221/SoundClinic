@@ -1,6 +1,8 @@
 package com.soundclinic.app.ui.state
 
 import android.graphics.Bitmap
+import com.soundclinic.app.data.SessionSummary
+import com.soundclinic.app.data.TakeComparisonSummary
 import com.soundclinic.model.AnalysisConfig
 import com.soundclinic.model.AnalysisProgress
 import com.soundclinic.model.AnalysisReport
@@ -85,6 +87,9 @@ data class ClinicUiState(
     val pdfCurrentPage: Int = 0,
     val pdfTotalPages: Int = 0,
     val hasSampleAssets: Boolean = false,
+    val sessionHistory: List<SessionSummary> = emptyList(),
+    val takeComparison: TakeComparisonSummary? = null,
+    val isArchivedReport: Boolean = false,
     val errorMessageJa: String? = null
 ) {
     /** True when the user can launch diagnostic analysis from the Home screen. */
@@ -118,5 +123,7 @@ data class ClinicUiCallbacks(
     val onSelectPlaybackSource: (PlaybackSourceUi) -> Unit = {},
     val onSelectSoloPart: (String?) -> Unit = {},
     val onSelectPdfPage: (Int) -> Unit = {},
+    val onOpenSession: (String) -> Unit = {},
+    val onDeleteSession: (String) -> Unit = {},
     val onDismissError: () -> Unit = {}
 )

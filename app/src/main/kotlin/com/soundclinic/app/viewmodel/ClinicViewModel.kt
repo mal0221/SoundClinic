@@ -12,7 +12,10 @@ import com.soundclinic.app.audio.AudioFormatRegistry
 import com.soundclinic.app.audio.InAppAudioRecorder
 import com.soundclinic.app.audio.PlaybackSource
 import com.soundclinic.app.audio.UniversalAudioDecoder
+import com.soundclinic.app.data.SessionHistoryRepository
+import com.soundclinic.app.data.TakeComparisonEngine
 import com.soundclinic.app.pdf.PdfBitmapRepository
+import com.soundclinic.app.ui.components.RehearsalScoreCalculator
 import com.soundclinic.app.ui.state.AppScreen
 import com.soundclinic.app.ui.state.AudioSourceSummary
 import com.soundclinic.app.ui.state.ClinicUiCallbacks
@@ -71,6 +74,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     private val player = AbAudioPlayer()
     private val pdfRepository = PdfBitmapRepository()
     private val analysisCoordinator = AnalysisCoordinator()
+    private val sessionRepository = SessionHistoryRepository(File(appContext.filesDir, SESSIONS_SUBDIR))
 
     private val _uiState = MutableStateFlow(ClinicUiState())
     val uiState: StateFlow<ClinicUiState> = _uiState.asStateFlow()
@@ -109,11 +113,14 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
     private var analysisJob: Job? = null
     private var pdfRenderJob: Job? = null
     private var playbackPrepJob: Job? = null
+    private var historyLoadJob: Job? = null
+    private var sessionOpenJob: Job? = null
 
     init {
         observeRecorderState()
         observePlayerState()
         refreshSampleAvailability()
+        refreshSessionHistory()
     }
 
     /**
@@ -148,6 +155,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         onSelectPlaybackSource = ::selectPlaybackSource,
         onSelectSoloPart = ::selectSoloPart,
         onSelectPdfPage = ::selectPdfPage,
+        onOpenSession = ::openSession,
+        onDeleteSession = ::deleteSession,
         onDismissError = ::dismissError
     )
 
@@ -882,6 +891,25 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                     else -> FeedbackTab.ISSUE_LIST
                 }
 
+                val healthScore = RehearsalScoreCalculator.compute(outcome.report).overallScore
+                val priorHistory = runCatching { sessionRepository.listSummaries() }
+                    .getOrElse { _uiState.value.sessionHistory }
+                val takeComparison = TakeComparisonEngine.compare(
+                    currentReport = outcome.report,
+                    currentHealthScore = healthScore,
+                    history = priorHistory
+                )
+                val updatedHistory = runCatching {
+                    sessionRepository.saveSession(
+                        report = outcome.report,
+                        healthScore = healthScore
+                    )
+                    sessionRepository.listSummaries()
+                }.getOrElse { priorHistory }
+
+                coroutineContext.ensureActive()
+                if (runId != analysisRunId.get()) return@launch
+
                 _uiState.update { current ->
                     current.copy(
                         screen = AppScreen.FEEDBACK,
@@ -894,6 +922,9 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                         selectedIssueId = null,
                         pdfCurrentPage = 0,
                         pdfTotalPages = latestPdfCount,
+                        sessionHistory = updatedHistory,
+                        takeComparison = takeComparison,
+                        isArchivedReport = false,
                         audioSummary = current.audioSummary?.copy(
                             durationSec = outcome.audio16k.durationSec
                         ),
@@ -951,6 +982,75 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
                 selectedMeasureNumber = null,
                 selectedIssueId = null
             )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Practice Session History
+    // -------------------------------------------------------------------------
+
+    fun refreshSessionHistory() {
+        historyLoadJob?.cancel()
+        historyLoadJob = viewModelScope.launch {
+            val summaries = runCatching { sessionRepository.listSummaries() }.getOrDefault(emptyList())
+            _uiState.update { it.copy(sessionHistory = summaries) }
+        }
+    }
+
+    fun openSession(sessionId: String) {
+        if (isAnalysisRunning()) return
+        sessionOpenJob?.cancel()
+        sessionOpenJob = viewModelScope.launch {
+            val loadedReport = runCatching { sessionRepository.loadReport(sessionId) }.getOrNull()
+            if (loadedReport == null) {
+                showError("保存された診断レポートを読み込めませんでした。")
+                return@launch
+            }
+            val summaries = runCatching { sessionRepository.listSummaries() }
+                .getOrElse { _uiState.value.sessionHistory }
+            val openedSummary = summaries.firstOrNull { it.id == sessionId }
+            val healthScore = RehearsalScoreCalculator.compute(loadedReport).overallScore
+            val comparison = TakeComparisonEngine.compare(
+                currentReport = loadedReport,
+                currentHealthScore = healthScore,
+                history = summaries,
+                beforeEpochMs = openedSummary?.savedAtEpochMs
+            )
+            val initialTab = if (loadedReport.measureDiagnostics.isNotEmpty()) {
+                FeedbackTab.ANALYTICS
+            } else {
+                FeedbackTab.ISSUE_LIST
+            }
+
+            stopAndResetPlayback()
+            _uiState.update { current ->
+                current.copy(
+                    screen = AppScreen.FEEDBACK,
+                    report = loadedReport,
+                    isArchivedReport = true,
+                    takeComparison = comparison,
+                    sessionHistory = summaries,
+                    activeFeedbackTab = initialTab,
+                    filterState = FeedbackFilterState(),
+                    selectedMeasureNumber = null,
+                    selectedIssueId = null,
+                    playback = current.playback.copy(
+                        isPlaying = false,
+                        currentSec = 0.0,
+                        soloPartId = null
+                    ),
+                    errorMessageJa = null
+                )
+            }
+        }
+    }
+
+    fun deleteSession(sessionId: String) {
+        viewModelScope.launch {
+            runCatching { sessionRepository.deleteSession(sessionId) }
+            val updated = runCatching { sessionRepository.listSummaries() }
+                .getOrElse { _uiState.value.sessionHistory.filter { it.id != sessionId } }
+            _uiState.update { it.copy(sessionHistory = updated) }
         }
     }
 
@@ -1085,6 +1185,8 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         analysisJob?.cancel()
         pdfRenderJob?.cancel()
         playbackPrepJob?.cancel()
+        historyLoadJob?.cancel()
+        sessionOpenJob?.cancel()
         recorder.release()
         player.release()
         // Close native PdfRenderer off the Main thread without blocking ViewModel teardown.
@@ -1161,6 +1263,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun startPlaybackForCurrentSelection() {
         val state = _uiState.value
+        if (state.isArchivedReport) return
         val report = state.report ?: return
         val audio16k = lastAnalyzedAudio16k
         if (audio16k == null || audio16k.samples.isEmpty()) {
@@ -1452,6 +1555,7 @@ class ClinicViewModel(application: Application) : AndroidViewModel(application) 
         private const val PDF_RENDER_TARGET_WIDTH_PX: Int = 1080
         private const val REFERENCE_SAMPLE_RATE: Int = 22_050
         private const val RECORDINGS_SUBDIR: String = "recordings"
+        private const val SESSIONS_SUBDIR: String = "sessions"
         private const val SAMPLES_DIR_NAME: String = "samples"
         private const val SHARED_DOWNLOAD_SAMPLES_NAME: String = "SoundClinicSamples"
         private const val E2E_LOG_TAG: String = "SoundClinicE2E"

@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.soundclinic.app.data.SessionSummary
 import com.soundclinic.app.ui.components.CloseIcon
 import com.soundclinic.app.ui.components.RecordDotIcon
 import com.soundclinic.app.ui.components.StopIcon
@@ -45,9 +46,9 @@ import com.soundclinic.app.ui.theme.tabular
 import com.soundclinic.model.AnalysisMode
 
 /**
- * Swiss International Typographic Style Home screen with 3 asymmetric architectural bands:
- * 01 Score / MIDI + optional PDF, 02 Practice Audio / In-App Recorder, and Diagnostic Settings,
- * anchored by a solid Ink bottom bar with a Swiss Red primary CTA.
+ * Swiss International Typographic Style Home screen with 4 asymmetric architectural bands:
+ * 01 Score / MIDI + optional PDF, 02 Practice Audio / In-App Recorder, 03 Diagnostic Settings,
+ * and 04 Practice Session History, anchored by a solid Ink bottom bar with a Swiss Red primary CTA.
  */
 @Composable
 fun HomeScreen(
@@ -186,6 +187,21 @@ fun HomeScreen(
                     plannedMode = plannedMode,
                     hasScore = state.scoreSummary != null,
                     onToggleJustIntonation = callbacks.onToggleJustIntonation
+                )
+            }
+
+            SwissHairlineDivider()
+
+            // BAND 04: Practice Session History
+            SwissBandSection(
+                index = "04",
+                title = "練習履歴",
+                subtitle = "過去の診断レポートを再閲覧・前回比較"
+            ) {
+                SessionHistoryBandContent(
+                    sessions = state.sessionHistory,
+                    onOpenSession = callbacks.onOpenSession,
+                    onDeleteSession = callbacks.onDeleteSession
                 )
             }
 
@@ -623,6 +639,132 @@ private fun SettingsBandContent(
             text = "楽譜未指定のため「${ClinicFormatters.analysisModeLabelJa(plannedMode)}」としてテンポ揺れ・音程ドリフトを自動検出します。",
             style = MaterialTheme.typography.bodySmall,
             color = SwissColors.InkSecondary
+        )
+    }
+}
+
+@Composable
+private fun SessionHistoryBandContent(
+    sessions: List<SessionSummary>,
+    onOpenSession: (String) -> Unit,
+    onDeleteSession: (String) -> Unit
+) {
+    if (sessions.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SwissColors.Hairline)
+                .background(SwissColors.NeutralSurface)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = "保存された練習履歴はありません。解析を完了すると自動で記録されます。",
+                style = MaterialTheme.typography.bodySmall,
+                color = SwissColors.InkSecondary
+            )
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, SwissColors.Hairline)
+            .background(SwissColors.White)
+    ) {
+        sessions.forEachIndexed { index, session ->
+            if (index > 0) {
+                SwissHairlineDivider()
+            }
+            SessionHistoryRow(
+                session = session,
+                onOpen = { onOpenSession(session.id) },
+                onDelete = { onDeleteSession(session.id) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SessionHistoryRow(
+    session: SessionSummary,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val displayTitle = session.scoreTitle.ifBlank {
+        session.audioFileName.ifBlank { "無題セッション" }
+    }
+    val scoreColor = if (session.healthScore < 60) SwissColors.SwissRed else SwissColors.Ink
+    val driftText = session.overallPitchDriftCents?.let { ClinicFormatters.formatCents(it) } ?: "--"
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "${session.healthScore}/100",
+                    style = MaterialTheme.typography.labelLarge.tabular().copy(fontWeight = FontWeight.Bold),
+                    color = scoreColor,
+                    maxLines = 1
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = ClinicFormatters.formatSessionTimestamp(session.savedAtEpochMs),
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = SwissColors.InkMuted,
+                    maxLines = 1
+                )
+                Text(
+                    text = "和声${session.harmonyCount} / リズム${session.rhythmCount}",
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = if (session.criticalCount > 0) SwissColors.SwissRed else SwissColors.InkSecondary,
+                    maxLines = 1
+                )
+                Text(
+                    text = "ピッチ $driftText",
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = SwissColors.InkSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Text(
+            text = "削除",
+            style = MaterialTheme.typography.labelMedium,
+            color = SwissColors.InkSecondary,
+            modifier = Modifier
+                .border(1.dp, SwissColors.Hairline)
+                .background(SwissColors.NeutralSurface)
+                .clickable(onClick = onDelete)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
 }
