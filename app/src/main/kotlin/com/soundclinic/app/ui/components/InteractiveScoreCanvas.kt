@@ -95,7 +95,7 @@ fun InteractiveScoreCanvas(
                 score = score,
                 zoom = zoom,
                 baseBeatWidthPx = 46.dp.toPx(),
-                headerHeightPx = 56.dp.toPx(),
+                headerHeightPx = 66.dp.toPx(),
                 staffLineSpacingPx = 8.5.dp.toPx(),
                 staffGapPx = 42.dp.toPx(),
                 leftPaddingPx = 14.dp.toPx(),
@@ -108,6 +108,7 @@ fun InteractiveScoreCanvas(
     val measuresByNumber = remember(score) { score.measures.associateBy { it.number } }
     val notesByMeasure = remember(score) { score.notes.groupBy { it.measureNumber } }
     val issuesByMeasure = remember(issues) { issues.groupBy { it.measureNumber } }
+    val topRailTags = remember(issues) { ScoreCanvasGeometry.buildTopRailTags(issues) }
     val selectedIssue = remember(issues, selectedIssueId) {
         issues.firstOrNull { it.id == selectedIssueId }
     }
@@ -259,10 +260,10 @@ fun InteractiveScoreCanvas(
 
                     drawScoreContent(
                         layout = layout,
-                        score = score,
                         measuresByNumber = measuresByNumber,
                         notesByMeasure = notesByMeasure,
                         issuesByMeasure = issuesByMeasure,
+                        topRailTags = topRailTags,
                         selectedMeasureNumber = selectedMeasureNumber,
                         selectedIssue = selectedIssue,
                         playback = playback,
@@ -343,10 +344,10 @@ private fun ScoreCanvasToolbar(
 
 private fun DrawScope.drawScoreContent(
     layout: ScoreCanvasLayout,
-    score: ScoreDocument,
     measuresByNumber: Map<Int, MeasureInfo>,
     notesByMeasure: Map<Int, List<NoteEvent>>,
     issuesByMeasure: Map<Int, List<ClinicIssue>>,
+    topRailTags: Map<Int, MeasureTopRailTag>,
     selectedMeasureNumber: Int?,
     selectedIssue: ClinicIssue?,
     playback: PlaybackUiState,
@@ -430,13 +431,22 @@ private fun DrawScope.drawScoreContent(
             )
         }
 
-        // Issue background overlay strips inside measure
+        // Issue background overlay strips inside measure (part-targeted or ensemble-wide)
         for (issue in measureIssues) {
             drawIssueOverlayColumn(
                 layout = layout,
                 span = span,
                 issue = issue,
-                stavesBottomY = stavesBottomY,
+                stavesBottomY = stavesBottomY
+            )
+        }
+
+        // Single consolidated top-rail issue badge per measure in dedicated Row 2 (never collides)
+        topRailTags[span.measureNumber]?.let { tag ->
+            drawConsolidatedMeasureTag(
+                span = span,
+                tag = tag,
+                headerBottomY = headerBottomY,
                 textMeasurer = textMeasurer
             )
         }
@@ -465,22 +475,22 @@ private fun DrawScope.drawScoreContent(
             )
         }
 
-        // Measure number (m.001)
+        // Row 3: Measure number (m.001) right above header bottom hairline
         val numText = ClinicFormatters.formatMeasureIndex(span.measureNumber)
         val numLayout = textMeasurer.measure(numText, measureNumStyle)
         drawText(
             textLayoutResult = numLayout,
-            topLeft = Offset(span.startX + 4.dp.toPx(), headerBottomY - numLayout.size.height - 4.dp.toPx())
+            topLeft = Offset(span.startX + 4.dp.toPx(), headerBottomY - numLayout.size.height - 3.dp.toPx())
         )
 
-        // Rehearsal mark badge (e.g. Intro, 1A)
+        // Row 1: Dedicated rehearsal mark row (Intro, 1A, ...) cleanly above the tag row
         val rehearsal = measureInfo?.rehearsalMark?.trim()?.takeIf { it.isNotEmpty() }
         if (rehearsal != null) {
             val rehLayout = textMeasurer.measure(rehearsal, rehearsalStyle)
             val padX = 5.dp.toPx()
-            val padY = 2.dp.toPx()
+            val padY = 1.5.dp.toPx()
             val badgeX = span.startX + 4.dp.toPx()
-            val badgeY = 6.dp.toPx()
+            val badgeY = 4.dp.toPx()
             drawRect(
                 color = SwissColors.Ink,
                 topLeft = Offset(badgeX, badgeY),
@@ -655,8 +665,7 @@ private fun DrawScope.drawIssueOverlayColumn(
     layout: ScoreCanvasLayout,
     span: MeasureSpan,
     issue: ClinicIssue,
-    stavesBottomY: Float,
-    textMeasurer: TextMeasurer
+    stavesBottomY: Float
 ) {
     val issueX = ScoreCanvasGeometry.measureX(layout, issue.measureNumber, issue.beatInMeasure)
         ?: span.startX
@@ -668,50 +677,97 @@ private fun DrawScope.drawIssueOverlayColumn(
     val colHeight = (stavesBottomY - colTop).coerceAtLeast(20.dp.toPx())
 
     val isCritical = issue.severity == IssueSeverity.CRITICAL
-    if (isCritical) {
-        // CRITICAL: Swiss Red tint band + solid Swiss Red 2dp vertical left bar
-        drawRect(
-            color = SwissColors.SwissRedTint,
-            topLeft = Offset(issueX, colTop),
-            size = Size(clampedWidth, colHeight)
-        )
-        drawLine(
-            color = SwissColors.SwissRed,
-            start = Offset(issueX, colTop),
-            end = Offset(issueX, colTop + colHeight),
-            strokeWidth = 2.dp.toPx()
-        )
-    } else {
-        // WARNING: 1.5dp Swiss Red hairline outline + subtle diagonal Swiss hatch lines
-        val hatchStep = 9.dp.toPx()
-        clipRect(
-            left = issueX,
-            top = colTop,
-            right = issueX + clampedWidth,
-            bottom = colTop + colHeight
-        ) {
-            var offset = -colHeight
-            while (offset < clampedWidth + colHeight) {
-                drawLine(
-                    color = SwissColors.SwissRed.copy(alpha = 0.22f),
-                    start = Offset(issueX + offset, colTop),
-                    end = Offset(issueX + offset + colHeight, colTop + colHeight),
-                    strokeWidth = 1.dp.toPx()
+    val targetBands = ScoreCanvasGeometry.resolveTargetStaffBands(layout, issue)
+
+    // 1. Ultra-subtle full-height column wash so noteheads and lyrics remain razor-sharp
+    val subtleWashAlpha = if (isCritical) 0.09f else 0.06f
+    drawRect(
+        color = SwissColors.SwissRed.copy(alpha = subtleWashAlpha),
+        topLeft = Offset(issueX, colTop),
+        size = Size(clampedWidth, colHeight)
+    )
+
+    if (targetBands.isNotEmpty()) {
+        // 2a. Part-targeted emphasis: focused Swiss Red highlight box + 2dp left accent bar
+        // ONLY across the attributed part staves!
+        val strokeAccent = 2.dp.toPx()
+        val warningBorder = 1.dp.toPx()
+        for (band in targetBands) {
+            val padY = band.lineSpacing * 1.15f
+            val bandTop = (band.topY - padY).coerceAtLeast(colTop)
+            val bandBottom = (band.bottomLineY + padY).coerceAtMost(stavesBottomY + padY)
+            val bandHeight = (bandBottom - bandTop).coerceAtLeast(band.lineSpacing * 4f)
+
+            drawRect(
+                color = SwissColors.SwissRed.copy(alpha = 0.18f),
+                topLeft = Offset(issueX, bandTop),
+                size = Size(clampedWidth, bandHeight)
+            )
+            drawLine(
+                color = SwissColors.SwissRed,
+                start = Offset(issueX, bandTop),
+                end = Offset(issueX, bandTop + bandHeight),
+                strokeWidth = strokeAccent
+            )
+            if (!isCritical) {
+                drawRect(
+                    color = SwissColors.SwissRed.copy(alpha = 0.65f),
+                    topLeft = Offset(issueX, bandTop),
+                    size = Size(clampedWidth, bandHeight),
+                    style = Stroke(width = warningBorder)
                 )
-                offset += hatchStep
             }
         }
-        drawRect(
-            color = SwissColors.SwissRed,
-            topLeft = Offset(issueX, colTop),
-            size = Size(clampedWidth, colHeight),
-            style = Stroke(width = 1.5.dp.toPx())
-        )
+    } else {
+        // 2b. Full-height strong emphasis reserved for ENSEMBLE issues
+        // (HARMONY_CHORD_DRIFT, RHYTHM_RUSHING, RHYTHM_DRAGGING, RHYTHM_ENSEMBLE_SPREAD)
+        if (isCritical) {
+            drawRect(
+                color = SwissColors.SwissRed.copy(alpha = 0.14f),
+                topLeft = Offset(issueX, colTop),
+                size = Size(clampedWidth, colHeight)
+            )
+            drawLine(
+                color = SwissColors.SwissRed,
+                start = Offset(issueX, colTop),
+                end = Offset(issueX, colTop + colHeight),
+                strokeWidth = 2.dp.toPx()
+            )
+        } else {
+            val hatchStep = 12.dp.toPx()
+            clipRect(
+                left = issueX,
+                top = colTop,
+                right = issueX + clampedWidth,
+                bottom = colTop + colHeight
+            ) {
+                var offset = -colHeight
+                while (offset < clampedWidth + colHeight) {
+                    drawLine(
+                        color = SwissColors.SwissRed.copy(alpha = 0.14f),
+                        start = Offset(issueX + offset, colTop),
+                        end = Offset(issueX + offset + colHeight, colTop + colHeight),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                    offset += hatchStep
+                }
+            }
+            drawRect(
+                color = SwissColors.SwissRed.copy(alpha = 0.65f),
+                topLeft = Offset(issueX, colTop),
+                size = Size(clampedWidth, colHeight),
+                style = Stroke(width = 1.25.dp.toPx())
+            )
+            drawLine(
+                color = SwissColors.SwissRed,
+                start = Offset(issueX, colTop),
+                end = Offset(issueX, colTop + colHeight),
+                strokeWidth = 2.dp.toPx()
+            )
+        }
     }
 
-    // Structural category symbol:
-    // HARMONY -> vertical pitch bracket inside top staff edge
-    // RHYTHM  -> crisp beat-tick chevron on the header rule
+    // 3. Structural category symbol anchored cleanly on the header boundary
     if (issue.category == IssueCategory.RHYTHM) {
         val tickHalf = 4.dp.toPx()
         val chevron = Path().apply {
@@ -728,40 +784,63 @@ private fun DrawScope.drawIssueOverlayColumn(
         drawLine(SwissColors.SwissRed, Offset(issueX, by), Offset(issueX + bracketW, by), 1.5.dp.toPx())
         drawLine(SwissColors.SwissRed, Offset(issueX, by + bracketH), Offset(issueX + bracketW, by + bracketH), 1.5.dp.toPx())
     }
+}
 
-    // Sharp top metric flag (-28¢ / +68ms / 誤音)
-    val metricText = ClinicFormatters.issueShortMetric(issue)
+/**
+ * Draws at most one compact top-rail diagnostic badge per measure in dedicated Row 2
+ * (below the rehearsal mark row and above the measure number row), clipped inside the
+ * measure span so tags NEVER collide horizontally across adjacent measures.
+ */
+private fun DrawScope.drawConsolidatedMeasureTag(
+    span: MeasureSpan,
+    tag: MeasureTopRailTag,
+    headerBottomY: Float,
+    textMeasurer: TextMeasurer
+) {
+    val isCritical = tag.severity == IssueSeverity.CRITICAL
     val flagStyle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 9.5.sp,
+        fontSize = 9.sp,
         color = if (isCritical) SwissColors.White else SwissColors.SwissRed,
         fontFeatureSettings = "tnum"
     )
-    val flagLayout = textMeasurer.measure(metricText, flagStyle)
+    val flagLayout = textMeasurer.measure(tag.displayLabel, flagStyle)
     val padX = 4.dp.toPx()
     val padY = 1.5.dp.toPx()
     val flagW = flagLayout.size.width + padX * 2
     val flagH = flagLayout.size.height + padY * 2
-    val flagY = (colTop - flagH - 18.dp.toPx()).coerceAtLeast(4.dp.toPx())
+    val flagX = span.startX + 4.dp.toPx()
+    // Row 2 sits cleanly between Row 1 (rehearsal mark: 4..21dp) and Row 3 (measure num: ~48..63dp)
+    val flagY = (headerBottomY - flagH - 22.dp.toPx()).coerceAtLeast(24.dp.toPx())
+    val maxRight = (span.endX - 2.dp.toPx()).coerceAtLeast(flagX)
+    val drawW = flagW.coerceAtMost((maxRight - flagX).coerceAtLeast(0f))
+    if (drawW <= 2f) return
 
-    drawRect(
-        color = if (isCritical) SwissColors.SwissRed else SwissColors.White,
-        topLeft = Offset(issueX, flagY),
-        size = Size(flagW, flagH)
-    )
-    if (!isCritical) {
+    clipRect(
+        left = flagX,
+        top = flagY,
+        right = maxRight,
+        bottom = flagY + flagH + 1.dp.toPx()
+    ) {
         drawRect(
-            color = SwissColors.SwissRed,
-            topLeft = Offset(issueX, flagY),
-            size = Size(flagW, flagH),
-            style = Stroke(width = 1.25.dp.toPx())
+            color = if (isCritical) SwissColors.SwissRed else SwissColors.White,
+            topLeft = Offset(flagX, flagY),
+            size = Size(drawW, flagH)
+        )
+        if (!isCritical) {
+            drawRect(
+                color = SwissColors.SwissRed,
+                topLeft = Offset(flagX, flagY),
+                size = Size(drawW, flagH),
+                style = Stroke(width = 1.25.dp.toPx())
+            )
+        }
+        drawText(
+            textLayoutResult = flagLayout,
+            topLeft = Offset(flagX + padX, flagY + padY)
         )
     }
-    drawText(
-        textLayoutResult = flagLayout,
-        topLeft = Offset(issueX + padX, flagY + padY)
-    )
 }
 
 private fun DrawScope.drawPlayheadAndLoupe(

@@ -1,0 +1,1025 @@
+package com.soundclinic.app.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.soundclinic.app.ui.state.ClinicFormatters
+import com.soundclinic.app.ui.theme.SwissColors
+import com.soundclinic.app.ui.theme.tabular
+import com.soundclinic.model.AnalysisReport
+import com.soundclinic.model.MeasureDiagnostic
+import com.soundclinic.model.ScoreDocument
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Swiss International Typographic Style Analytics Dashboard (`推移` tab):
+ * - 01 ピッチドリフト推移 (`cents` vs 小節)
+ * - 02 テンポ安定度推移 (`BPM` vs 小節)
+ * - 03 パート別診断サマリー (score-ordered part health bars)
+ * - 04 総合スコア (Rehearsal Health Index 0–100)
+ */
+@Composable
+fun AnalyticsChartsView(
+    report: AnalysisReport,
+    scoreDocument: ScoreDocument?,
+    selectedMeasureNumber: Int?,
+    onJumpToMeasure: (Int) -> Unit,
+    onSelectPartFilter: (String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val diagnostics = remember(report) {
+        report.measureDiagnostics.sortedBy { it.measureNumber }
+    }
+    val rehearsalMarks = remember(scoreDocument) {
+        scoreDocument?.measures
+            ?.mapNotNull { m ->
+                val mark = m.rehearsalMark?.trim()?.takeIf { it.isNotEmpty() }
+                if (mark != null) m.number to mark else null
+            }
+            .orEmpty()
+    }
+    val partRows = remember(report, scoreDocument) {
+        PartHealthAggregator.buildRows(
+            issues = report.issues,
+            scoreParts = scoreDocument?.parts.orEmpty()
+        )
+    }
+    val healthScore = remember(report) {
+        RehearsalScoreCalculator.compute(report)
+    }
+
+    val measureRange = remember(diagnostics, report, scoreDocument) {
+        val fromDiagMin = diagnostics.firstOrNull()?.measureNumber
+        val fromDiagMax = diagnostics.lastOrNull()?.measureNumber
+        val fromScoreMax = scoreDocument?.measures?.maxOfOrNull { it.number }
+        val minM = fromDiagMin ?: 1
+        val maxM = maxOf(
+            fromDiagMax ?: 1,
+            report.totalMeasures.coerceAtLeast(1),
+            fromScoreMax ?: 1
+        )
+        minM to maxM
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SwissColors.White)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // 01 Pitch Drift Curve
+        PitchDriftChartCard(
+            diagnostics = diagnostics,
+            overallPitchDriftCents = report.overallPitchDriftCents,
+            rehearsalMarks = rehearsalMarks,
+            minMeasure = measureRange.first,
+            maxMeasure = measureRange.second,
+            selectedMeasureNumber = selectedMeasureNumber,
+            onJumpToMeasure = onJumpToMeasure
+        )
+
+        // 02 Tempo Stability Curve
+        TempoStabilityChartCard(
+            diagnostics = diagnostics,
+            expectedBpm = report.expectedBpm,
+            averageBpm = report.averageBpm,
+            rehearsalMarks = rehearsalMarks,
+            minMeasure = measureRange.first,
+            maxMeasure = measureRange.second,
+            selectedMeasureNumber = selectedMeasureNumber,
+            onJumpToMeasure = onJumpToMeasure
+        )
+
+        // 03 Part Health Breakdown
+        PartHealthBreakdownCard(
+            rows = partRows,
+            onSelectPartFilter = onSelectPartFilter
+        )
+
+        // 04 Rehearsal Health Index (0–100)
+        RehearsalHealthIndexCard(score = healthScore)
+
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun AnalyticsSectionHeader(
+    indexLabel: String,
+    titleJa: String,
+    subtitleJa: String,
+    trailingMetric: String? = null
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Bottom
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = indexLabel,
+                    style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.SwissRed
+                )
+                Text(
+                    text = titleJa,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = SwissColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = subtitleJa,
+                style = MaterialTheme.typography.labelSmall,
+                color = SwissColors.InkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (trailingMetric != null) {
+            Text(
+                text = trailingMetric,
+                style = MaterialTheme.typography.labelLarge.tabular().copy(fontWeight = FontWeight.Bold),
+                color = SwissColors.Ink,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun PitchDriftChartCard(
+    diagnostics: List<MeasureDiagnostic>,
+    overallPitchDriftCents: Double?,
+    rehearsalMarks: List<Pair<Int, String>>,
+    minMeasure: Int,
+    maxMeasure: Int,
+    selectedMeasureNumber: Int?,
+    onJumpToMeasure: (Int) -> Unit
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val pitchPoints = remember(diagnostics) {
+        diagnostics.mapNotNull { d ->
+            val drift = d.pitchDriftCents?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            d.measureNumber to drift
+        }
+    }
+    val allMeasureNumbers = remember(diagnostics, minMeasure, maxMeasure) {
+        if (diagnostics.isNotEmpty()) {
+            diagnostics.map { it.measureNumber }
+        } else {
+            (minMeasure..maxMeasure).toList()
+        }
+    }
+    val yRange = remember(pitchPoints) {
+        AnalyticsChartGeometry.pitchYRange(pitchPoints.map { it.second })
+    }
+    val maxAbsDrift = remember(pitchPoints) {
+        pitchPoints.maxOfOrNull { abs(it.second) }
+    }
+    val trailingSummary = remember(overallPitchDriftCents, maxAbsDrift) {
+        when {
+            overallPitchDriftCents != null -> "平均 ${ClinicFormatters.formatCents(overallPitchDriftCents)}"
+            maxAbsDrift != null -> "最大 ${ClinicFormatters.formatCents(maxAbsDrift)}"
+            else -> "--"
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AnalyticsSectionHeader(
+            indexLabel = "01",
+            titleJa = "ピッチドリフト推移",
+            subtitleJa = "±15¢ 許容ライン / 赤点: 超過 / 横軸タップで小節へ移動",
+            trailingMetric = trailingSummary
+        )
+
+        if (pitchPoints.isEmpty()) {
+            ChartEmptyPlaceholder(message = "小節ごとのピッチドリフトデータがありません。")
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(196.dp)
+                    .border(1.dp, SwissColors.Hairline)
+                    .background(SwissColors.White)
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(allMeasureNumbers) {
+                            detectTapGestures { offset ->
+                                val bounds = chartPlotBounds(
+                                    canvasWidth = size.width.toFloat(),
+                                    canvasHeight = size.height.toFloat(),
+                                    leftPad = 42.dp.toPx(),
+                                    topPad = 24.dp.toPx(),
+                                    rightPad = 12.dp.toPx(),
+                                    bottomPad = 22.dp.toPx()
+                                )
+                                val measure = AnalyticsChartGeometry.tapXToMeasure(
+                                    tapX = offset.x,
+                                    measureNumbers = allMeasureNumbers,
+                                    bounds = bounds
+                                )
+                                if (measure != null) {
+                                    onJumpToMeasure(measure)
+                                }
+                            }
+                        }
+                ) {
+                    val bounds = chartPlotBounds(
+                        canvasWidth = size.width,
+                        canvasHeight = size.height,
+                        leftPad = 42.dp.toPx(),
+                        topPad = 24.dp.toPx(),
+                        rightPad = 12.dp.toPx(),
+                        bottomPad = 22.dp.toPx()
+                    )
+                    if (bounds.width <= 0f || bounds.height <= 0f) return@Canvas
+
+                    val (minY, maxY) = yRange
+                    val dashGuide = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
+                    val hairline = 1.dp.toPx()
+
+                    // Subtle ±15¢ tolerance band
+                    val yPlus15 = AnalyticsChartGeometry.valueToY(
+                        AnalyticsChartGeometry.PITCH_WARN_CENTS, minY, maxY, bounds
+                    )
+                    val yMinus15 = AnalyticsChartGeometry.valueToY(
+                        -AnalyticsChartGeometry.PITCH_WARN_CENTS, minY, maxY, bounds
+                    )
+                    drawRect(
+                        color = SwissColors.NeutralSurface,
+                        topLeft = Offset(bounds.left, yPlus15),
+                        size = Size(bounds.width, (yMinus15 - yPlus15).coerceAtLeast(0f))
+                    )
+
+                    // Vertical rehearsal mark dividers
+                    drawRehearsalDividers(
+                        rehearsalMarks = rehearsalMarks,
+                        minMeasure = minMeasure,
+                        maxMeasure = maxMeasure,
+                        bounds = bounds,
+                        textMeasurer = textMeasurer
+                    )
+
+                    // Horizontal guides: ±25¢, ±15¢, 0¢
+                    val guideValues = listOf(
+                        AnalyticsChartGeometry.PITCH_CRIT_CENTS to "+25¢",
+                        AnalyticsChartGeometry.PITCH_WARN_CENTS to "+15¢",
+                        0.0 to "0¢",
+                        -AnalyticsChartGeometry.PITCH_WARN_CENTS to "-15¢",
+                        -AnalyticsChartGeometry.PITCH_CRIT_CENTS to "-25¢"
+                    )
+                    val axisStyle = TextStyle(
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 9.sp,
+                        color = SwissColors.InkMuted,
+                        fontFeatureSettings = "tnum"
+                    )
+
+                    for ((valCents, label) in guideValues) {
+                        if (valCents !in minY..maxY) continue
+                        val y = AnalyticsChartGeometry.valueToY(valCents, minY, maxY, bounds)
+                        val isZero = valCents == 0.0
+                        val isCrit = abs(valCents) >= AnalyticsChartGeometry.PITCH_CRIT_CENTS
+                        drawLine(
+                            color = when {
+                                isZero -> SwissColors.InkSecondary
+                                isCrit -> SwissColors.SwissRed.copy(alpha = 0.35f)
+                                else -> SwissColors.Hairline
+                            },
+                            start = Offset(bounds.left, y),
+                            end = Offset(bounds.right, y),
+                            strokeWidth = hairline,
+                            pathEffect = if (isZero) null else dashGuide
+                        )
+                        val measured = textMeasurer.measure(label, axisStyle)
+                        drawText(
+                            textLayoutResult = measured,
+                            topLeft = Offset(
+                                (bounds.left - measured.size.width - 5.dp.toPx()).coerceAtLeast(2.dp.toPx()),
+                                (y - measured.size.height * 0.5f).coerceIn(0f, size.height - measured.size.height)
+                            )
+                        )
+                    }
+
+                    // Plot frame axes
+                    drawLine(
+                        color = SwissColors.Hairline,
+                        start = Offset(bounds.left, bounds.top),
+                        end = Offset(bounds.left, bounds.bottom),
+                        strokeWidth = hairline
+                    )
+                    drawLine(
+                        color = SwissColors.Hairline,
+                        start = Offset(bounds.left, bounds.bottom),
+                        end = Offset(bounds.right, bounds.bottom),
+                        strokeWidth = hairline
+                    )
+
+                    // Selected measure vertical marker
+                    if (selectedMeasureNumber != null && selectedMeasureNumber in minMeasure..maxMeasure) {
+                        val selX = AnalyticsChartGeometry.measureToX(
+                            selectedMeasureNumber, minMeasure, maxMeasure, bounds
+                        )
+                        drawLine(
+                            color = SwissColors.SwissRed.copy(alpha = 0.45f),
+                            start = Offset(selX, bounds.top),
+                            end = Offset(selX, bounds.bottom),
+                            strokeWidth = 1.25.dp.toPx()
+                        )
+                    }
+
+                    // Plotted polyline + Swiss Red out-of-tolerance spikes/markers
+                    val mapped = pitchPoints.map { (m, drift) ->
+                        Triple(
+                            AnalyticsChartGeometry.measureToX(m, minMeasure, maxMeasure, bounds),
+                            AnalyticsChartGeometry.valueToY(drift, minY, maxY, bounds),
+                            abs(drift) >= AnalyticsChartGeometry.PITCH_WARN_CENTS
+                        )
+                    }
+                    val normalStroke = 1.5.dp.toPx()
+                    val alertStroke = 2.dp.toPx()
+                    for (i in 1 until mapped.size) {
+                        val prev = mapped[i - 1]
+                        val curr = mapped[i]
+                        val outOfTol = prev.third || curr.third
+                        drawLine(
+                            color = if (outOfTol) SwissColors.SwissRed else SwissColors.Ink,
+                            start = Offset(prev.first, prev.second),
+                            end = Offset(curr.first, curr.second),
+                            strokeWidth = if (outOfTol) alertStroke else normalStroke
+                        )
+                    }
+                    val dotRadius = 3.dp.toPx()
+                    val smallDotRadius = 2.dp.toPx()
+                    for ((px, py, isAlert) in mapped) {
+                        if (isAlert) {
+                            drawCircle(
+                                color = SwissColors.SwissRed,
+                                radius = dotRadius,
+                                center = Offset(px, py)
+                            )
+                        } else if (mapped.size <= 32) {
+                            drawCircle(
+                                color = SwissColors.Ink,
+                                radius = smallDotRadius,
+                                center = Offset(px, py)
+                            )
+                        }
+                    }
+
+                    // X-axis measure ticks (m.001 .. m.N)
+                    drawMeasureXAxisTicks(
+                        minMeasure = minMeasure,
+                        maxMeasure = maxMeasure,
+                        bounds = bounds,
+                        textMeasurer = textMeasurer
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TempoStabilityChartCard(
+    diagnostics: List<MeasureDiagnostic>,
+    expectedBpm: Double?,
+    averageBpm: Double?,
+    rehearsalMarks: List<Pair<Int, String>>,
+    minMeasure: Int,
+    maxMeasure: Int,
+    selectedMeasureNumber: Int?,
+    onJumpToMeasure: (Int) -> Unit
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val bpmPoints = remember(diagnostics) {
+        diagnostics.mapNotNull { d ->
+            val bpm = d.localBpm?.takeIf { it.isFinite() && it > 0.0 } ?: return@mapNotNull null
+            d.measureNumber to bpm
+        }
+    }
+    val allMeasureNumbers = remember(diagnostics, minMeasure, maxMeasure) {
+        if (diagnostics.isNotEmpty()) {
+            diagnostics.map { it.measureNumber }
+        } else {
+            (minMeasure..maxMeasure).toList()
+        }
+    }
+    val refBpm = remember(expectedBpm, averageBpm, bpmPoints) {
+        expectedBpm?.takeIf { it.isFinite() && it > 0.0 }
+            ?: averageBpm?.takeIf { it.isFinite() && it > 0.0 }
+            ?: bpmPoints.map { it.second }.takeIf { it.isNotEmpty() }?.average()
+    }
+    val yRange = remember(bpmPoints, refBpm) {
+        AnalyticsChartGeometry.tempoYRange(
+            localBpms = bpmPoints.map { it.second },
+            referenceBpm = refBpm ?: 120.0
+        )
+    }
+    val trailingSummary = remember(averageBpm, expectedBpm) {
+        when {
+            averageBpm != null && expectedBpm != null ->
+                "${ClinicFormatters.formatBpm(averageBpm)} / 基準 ${expectedBpm.roundToInt()}"
+            averageBpm != null -> ClinicFormatters.formatBpm(averageBpm)
+            expectedBpm != null -> "基準 ${ClinicFormatters.formatBpm(expectedBpm)}"
+            else -> "-- BPM"
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AnalyticsSectionHeader(
+            indexLabel = "02",
+            titleJa = "テンポ安定度推移",
+            subtitleJa = "基準BPM ±4% 許容帯 / 赤: 走り・モタり超過 / タップで小節へ移動",
+            trailingMetric = trailingSummary
+        )
+
+        if (bpmPoints.isEmpty() || refBpm == null) {
+            ChartEmptyPlaceholder(message = "小節ごとのテンポ推移データがありません。")
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(196.dp)
+                    .border(1.dp, SwissColors.Hairline)
+                    .background(SwissColors.White)
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(allMeasureNumbers) {
+                            detectTapGestures { offset ->
+                                val bounds = chartPlotBounds(
+                                    canvasWidth = size.width.toFloat(),
+                                    canvasHeight = size.height.toFloat(),
+                                    leftPad = 42.dp.toPx(),
+                                    topPad = 24.dp.toPx(),
+                                    rightPad = 12.dp.toPx(),
+                                    bottomPad = 22.dp.toPx()
+                                )
+                                val measure = AnalyticsChartGeometry.tapXToMeasure(
+                                    tapX = offset.x,
+                                    measureNumbers = allMeasureNumbers,
+                                    bounds = bounds
+                                )
+                                if (measure != null) {
+                                    onJumpToMeasure(measure)
+                                }
+                            }
+                        }
+                ) {
+                    val bounds = chartPlotBounds(
+                        canvasWidth = size.width,
+                        canvasHeight = size.height,
+                        leftPad = 42.dp.toPx(),
+                        topPad = 24.dp.toPx(),
+                        rightPad = 12.dp.toPx(),
+                        bottomPad = 22.dp.toPx()
+                    )
+                    if (bounds.width <= 0f || bounds.height <= 0f) return@Canvas
+
+                    val (minY, maxY) = yRange
+                    val upperTol = refBpm * (1.0 + AnalyticsChartGeometry.TEMPO_TOLERANCE_RATIO)
+                    val lowerTol = refBpm * (1.0 - AnalyticsChartGeometry.TEMPO_TOLERANCE_RATIO)
+                    val dashGuide = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
+                    val hairline = 1.dp.toPx()
+
+                    // ±4% tempo corridor band
+                    val yUpper = AnalyticsChartGeometry.valueToY(upperTol, minY, maxY, bounds)
+                    val yLower = AnalyticsChartGeometry.valueToY(lowerTol, minY, maxY, bounds)
+                    drawRect(
+                        color = SwissColors.NeutralSurface,
+                        topLeft = Offset(bounds.left, yUpper),
+                        size = Size(bounds.width, (yLower - yUpper).coerceAtLeast(0f))
+                    )
+
+                    // Rehearsal mark vertical dividers
+                    drawRehearsalDividers(
+                        rehearsalMarks = rehearsalMarks,
+                        minMeasure = minMeasure,
+                        maxMeasure = maxMeasure,
+                        bounds = bounds,
+                        textMeasurer = textMeasurer
+                    )
+
+                    val axisStyle = TextStyle(
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 9.sp,
+                        color = SwissColors.InkMuted,
+                        fontFeatureSettings = "tnum"
+                    )
+
+                    // ±4% dashed corridor lines + reference BPM dashed center line
+                    val bpmGuides = listOf(
+                        upperTol to "${upperTol.roundToInt()}",
+                        refBpm to "${refBpm.roundToInt()}",
+                        lowerTol to "${lowerTol.roundToInt()}"
+                    )
+                    for ((valBpm, label) in bpmGuides) {
+                        val y = AnalyticsChartGeometry.valueToY(valBpm, minY, maxY, bounds)
+                        val isRef = valBpm == refBpm
+                        drawLine(
+                            color = if (isRef) SwissColors.InkSecondary else SwissColors.Hairline,
+                            start = Offset(bounds.left, y),
+                            end = Offset(bounds.right, y),
+                            strokeWidth = hairline,
+                            pathEffect = dashGuide
+                        )
+                        val measured = textMeasurer.measure(label, axisStyle)
+                        drawText(
+                            textLayoutResult = measured,
+                            topLeft = Offset(
+                                (bounds.left - measured.size.width - 5.dp.toPx()).coerceAtLeast(2.dp.toPx()),
+                                (y - measured.size.height * 0.5f).coerceIn(0f, size.height - measured.size.height)
+                            )
+                        )
+                    }
+
+                    // Plot frame axes
+                    drawLine(
+                        color = SwissColors.Hairline,
+                        start = Offset(bounds.left, bounds.top),
+                        end = Offset(bounds.left, bounds.bottom),
+                        strokeWidth = hairline
+                    )
+                    drawLine(
+                        color = SwissColors.Hairline,
+                        start = Offset(bounds.left, bounds.bottom),
+                        end = Offset(bounds.right, bounds.bottom),
+                        strokeWidth = hairline
+                    )
+
+                    // Selected measure vertical marker
+                    if (selectedMeasureNumber != null && selectedMeasureNumber in minMeasure..maxMeasure) {
+                        val selX = AnalyticsChartGeometry.measureToX(
+                            selectedMeasureNumber, minMeasure, maxMeasure, bounds
+                        )
+                        drawLine(
+                            color = SwissColors.SwissRed.copy(alpha = 0.45f),
+                            start = Offset(selX, bounds.top),
+                            end = Offset(selX, bounds.bottom),
+                            strokeWidth = 1.25.dp.toPx()
+                        )
+                    }
+
+                    // Plotted BPM curve with Swiss Red out-of-corridor highlights
+                    val mapped = bpmPoints.map { (m, bpm) ->
+                        val ratioDiff = abs(bpm - refBpm) / refBpm
+                        Triple(
+                            AnalyticsChartGeometry.measureToX(m, minMeasure, maxMeasure, bounds),
+                            AnalyticsChartGeometry.valueToY(bpm, minY, maxY, bounds),
+                            ratioDiff >= AnalyticsChartGeometry.TEMPO_TOLERANCE_RATIO
+                        )
+                    }
+                    val normalStroke = 1.5.dp.toPx()
+                    val alertStroke = 2.dp.toPx()
+                    for (i in 1 until mapped.size) {
+                        val prev = mapped[i - 1]
+                        val curr = mapped[i]
+                        val outOfTol = prev.third || curr.third
+                        drawLine(
+                            color = if (outOfTol) SwissColors.SwissRed else SwissColors.Ink,
+                            start = Offset(prev.first, prev.second),
+                            end = Offset(curr.first, curr.second),
+                            strokeWidth = if (outOfTol) alertStroke else normalStroke
+                        )
+                    }
+                    val dotRadius = 3.dp.toPx()
+                    val smallDotRadius = 2.dp.toPx()
+                    for ((px, py, isAlert) in mapped) {
+                        if (isAlert) {
+                            drawCircle(
+                                color = SwissColors.SwissRed,
+                                radius = dotRadius,
+                                center = Offset(px, py)
+                            )
+                        } else if (mapped.size <= 32) {
+                            drawCircle(
+                                color = SwissColors.Ink,
+                                radius = smallDotRadius,
+                                center = Offset(px, py)
+                            )
+                        }
+                    }
+
+                    // X-axis ticks
+                    drawMeasureXAxisTicks(
+                        minMeasure = minMeasure,
+                        maxMeasure = maxMeasure,
+                        bounds = bounds,
+                        textMeasurer = textMeasurer
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartHealthBreakdownCard(
+    rows: List<PartHealthRow>,
+    onSelectPartFilter: (String?) -> Unit
+) {
+    val maxTotal = remember(rows) { rows.maxOfOrNull { it.totalCount }?.coerceAtLeast(1) ?: 1 }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AnalyticsSectionHeader(
+            indexLabel = "03",
+            titleJa = "パート別診断サマリー",
+            subtitleJa = "楽譜順パート別指摘件数 / 行をタップで該当パートに絞り込み"
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SwissColors.Hairline)
+                .background(SwissColors.White)
+        ) {
+            rows.forEachIndexed { index, row ->
+                if (index > 0) {
+                    SwissHairlineDivider()
+                }
+                val isEnsembleRow = row.partName == null
+                val fillFraction = (row.totalCount.toFloat() / maxTotal.toFloat()).coerceIn(0f, 1f)
+                val barColor = when {
+                    row.criticalCount > 0 -> SwissColors.SwissRed
+                    row.totalCount > 0 -> SwissColors.Ink
+                    else -> SwissColors.Hairline
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (isEnsembleRow) SwissColors.NeutralSurface else SwissColors.White)
+                        .clickable { onSelectPartFilter(row.partName) }
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = row.displayLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isEnsembleRow) FontWeight.Bold else FontWeight.SemiBold
+                        ),
+                        color = SwissColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(86.dp)
+                    )
+
+                    // Horizontal Swiss hairline / red bar
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(8.dp)
+                            .border(1.dp, SwissColors.Hairline)
+                            .background(SwissColors.White)
+                    ) {
+                        if (row.totalCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fillFraction.coerceAtLeast(0.04f))
+                                    .fillMaxHeight()
+                                    .background(barColor)
+                            )
+                        }
+                    }
+
+                    // Tabular Harmony / Rhythm counts
+                    Text(
+                        text = "和${row.harmonyCount} リ${row.rhythmCount}",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = SwissColors.InkSecondary,
+                        maxLines = 1,
+                        modifier = Modifier.width(58.dp)
+                    )
+
+                    Text(
+                        text = "${row.totalCount}件",
+                        style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
+                        color = if (row.criticalCount > 0) SwissColors.SwissRed else SwissColors.Ink,
+                        maxLines = 1,
+                        modifier = Modifier.width(36.dp)
+                    )
+
+                    ChevronRightIcon(color = SwissColors.InkMuted, size = 11.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RehearsalHealthIndexCard(score: RehearsalHealthScore) {
+    val gradeAccent = if (score.overallScore < 60) SwissColors.SwissRed else SwissColors.Ink
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AnalyticsSectionHeader(
+            indexLabel = "04",
+            titleJa = "総合スコア",
+            subtitleJa = "Rehearsal Health Index (0–100)"
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SwissColors.Ink)
+                .background(SwissColors.White)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${score.overallScore}",
+                        style = MaterialTheme.typography.displaySmall.tabular().copy(fontWeight = FontWeight.Bold),
+                        color = gradeAccent
+                    )
+                    Text(
+                        text = "/ 100",
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        color = SwissColors.InkMuted,
+                        modifier = Modifier.padding(bottom = 5.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .background(gradeAccent)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "GRADE ${score.gradeLabel}",
+                        style = MaterialTheme.typography.labelLarge.tabular().copy(fontWeight = FontWeight.Bold),
+                        color = SwissColors.White
+                    )
+                }
+            }
+
+            Text(
+                text = score.summaryJa,
+                style = MaterialTheme.typography.bodySmall,
+                color = SwissColors.InkSecondary,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+            )
+
+            SwissHairlineDivider()
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                SubScoreCell(
+                    label = "音程精度",
+                    value = score.pitchScore,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(56.dp)
+                        .background(SwissColors.Hairline)
+                )
+                SubScoreCell(
+                    label = "リズム安定",
+                    value = score.rhythmScore,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(56.dp)
+                        .background(SwissColors.Hairline)
+                )
+                SubScoreCell(
+                    label = "アンサンブル",
+                    value = score.ensembleScore,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubScoreCell(
+    label: String,
+    value: Int,
+    modifier: Modifier = Modifier
+) {
+    val accent = if (value < 60) SwissColors.SwissRed else SwissColors.Ink
+    Column(
+        modifier = modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = SwissColors.InkMuted,
+            maxLines = 1
+        )
+        Text(
+            text = "$value",
+            style = MaterialTheme.typography.titleMedium.tabular().copy(fontWeight = FontWeight.Bold),
+            color = accent,
+            maxLines = 1
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(SwissColors.Hairline)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth((value / 100f).coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(accent)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChartEmptyPlaceholder(message: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(72.dp)
+            .border(1.dp, SwissColors.Hairline)
+            .background(SwissColors.NeutralSurface)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = SwissColors.InkSecondary
+        )
+    }
+}
+
+private fun chartPlotBounds(
+    canvasWidth: Float,
+    canvasHeight: Float,
+    leftPad: Float,
+    topPad: Float,
+    rightPad: Float,
+    bottomPad: Float
+): ChartPlotBounds = ChartPlotBounds(
+    left = leftPad,
+    top = topPad,
+    right = (canvasWidth - rightPad).coerceAtLeast(leftPad),
+    bottom = (canvasHeight - bottomPad).coerceAtLeast(topPad)
+)
+
+private fun DrawScope.drawRehearsalDividers(
+    rehearsalMarks: List<Pair<Int, String>>,
+    minMeasure: Int,
+    maxMeasure: Int,
+    bounds: ChartPlotBounds,
+    textMeasurer: TextMeasurer
+) {
+    if (rehearsalMarks.isEmpty()) return
+    val style = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 8.5.sp,
+        color = SwissColors.Ink
+    )
+    val hairline = 1.dp.toPx()
+    val minLabelGap = 28.dp.toPx()
+    var lastLabelRightX = Float.NEGATIVE_INFINITY
+
+    for ((measureNum, mark) in rehearsalMarks) {
+        if (measureNum !in minMeasure..maxMeasure) continue
+        val x = AnalyticsChartGeometry.measureToX(measureNum, minMeasure, maxMeasure, bounds)
+        drawLine(
+            color = SwissColors.Hairline,
+            start = Offset(x, bounds.top),
+            end = Offset(x, bounds.bottom),
+            strokeWidth = hairline
+        )
+
+        val measured = textMeasurer.measure(mark, style)
+        val padX = 3.dp.toPx()
+        val padY = 1.dp.toPx()
+        val boxW = measured.size.width + padX * 2
+        val boxH = measured.size.height + padY * 2
+        val boxX = x.coerceAtMost((bounds.right - boxW).coerceAtLeast(bounds.left))
+        val boxY = (bounds.top - boxH - 3.dp.toPx()).coerceAtLeast(3.dp.toPx())
+
+        if (boxX >= lastLabelRightX + 4.dp.toPx() && (lastLabelRightX == Float.NEGATIVE_INFINITY || x - lastLabelRightX >= minLabelGap - boxW)) {
+            drawRect(
+                color = SwissColors.NeutralSurface,
+                topLeft = Offset(boxX, boxY),
+                size = Size(boxW, boxH)
+            )
+            drawRect(
+                color = SwissColors.Hairline,
+                topLeft = Offset(boxX, boxY),
+                size = Size(boxW, boxH),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = hairline)
+            )
+            drawText(
+                textLayoutResult = measured,
+                topLeft = Offset(boxX + padX, boxY + padY)
+            )
+            lastLabelRightX = boxX + boxW
+        }
+    }
+}
+
+private fun DrawScope.drawMeasureXAxisTicks(
+    minMeasure: Int,
+    maxMeasure: Int,
+    bounds: ChartPlotBounds,
+    textMeasurer: TextMeasurer
+) {
+    val style = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 9.sp,
+        color = SwissColors.InkMuted,
+        fontFeatureSettings = "tnum"
+    )
+    val ticks = if (maxMeasure <= minMeasure) {
+        listOf(minMeasure)
+    } else if (maxMeasure - minMeasure <= 3) {
+        listOf(minMeasure, maxMeasure)
+    } else {
+        val mid = (minMeasure + maxMeasure) / 2
+        listOf(minMeasure, mid, maxMeasure).distinct()
+    }
+    val labelY = (bounds.bottom + 4.dp.toPx()).coerceAtMost(size.height - 12.dp.toPx())
+    for ((index, m) in ticks.withIndex()) {
+        val x = AnalyticsChartGeometry.measureToX(m, minMeasure, maxMeasure, bounds)
+        val measured = textMeasurer.measure(ClinicFormatters.formatMeasureIndex(m), style)
+        val drawX = when {
+            ticks.size == 1 -> (x - measured.size.width * 0.5f).coerceIn(bounds.left, bounds.right - measured.size.width)
+            index == 0 -> bounds.left
+            index == ticks.lastIndex -> (bounds.right - measured.size.width).coerceAtLeast(bounds.left)
+            else -> (x - measured.size.width * 0.5f).coerceIn(bounds.left, bounds.right - measured.size.width)
+        }
+        drawText(
+            textLayoutResult = measured,
+            topLeft = Offset(drawX, labelY)
+        )
+    }
+}

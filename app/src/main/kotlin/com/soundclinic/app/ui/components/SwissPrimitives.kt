@@ -166,7 +166,7 @@ fun <T> SwissSegmentedSwitch(
                     .height(36.dp)
                     .background(if (isSelected) activeBackground else SwissColors.White)
                     .clickable { onSelect(value) }
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

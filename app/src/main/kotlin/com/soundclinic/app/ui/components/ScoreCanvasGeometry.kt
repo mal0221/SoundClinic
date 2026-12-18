@@ -1,7 +1,10 @@
 package com.soundclinic.app.ui.components
 
+import com.soundclinic.app.ui.state.ClinicFormatters
+import com.soundclinic.model.AttributionConfidence
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueSeverity
+import com.soundclinic.model.IssueType
 import com.soundclinic.model.ScoreDocument
 import kotlin.math.abs
 
@@ -66,9 +69,32 @@ data class ScoreCanvasLayout(
 }
 
 /**
+ * Single consolidated top-rail diagnostic badge for one measure, preventing horizontal
+ * tag collisions when a measure contains multiple issues.
+ */
+data class MeasureTopRailTag(
+    val measureNumber: Int,
+    val primaryIssue: ClinicIssue,
+    val primaryLabel: String,
+    val extraCount: Int,
+    val displayLabel: String,
+    val severity: IssueSeverity
+)
+
+/**
  * Pure coordinate mapper and hit-testing engine for [InteractiveScoreCanvas].
  */
 object ScoreCanvasGeometry {
+
+    /**
+     * Ensemble-level issue types that legitimately span all staves with strong emphasis.
+     */
+    val ENSEMBLE_ISSUE_TYPES: Set<IssueType> = setOf(
+        IssueType.HARMONY_CHORD_DRIFT,
+        IssueType.RHYTHM_RUSHING,
+        IssueType.RHYTHM_DRAGGING,
+        IssueType.RHYTHM_ENSEMBLE_SPREAD
+    )
 
     private val DIATONIC_IN_OCTAVE = intArrayOf(0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6)
     private val IS_SHARP_PITCH_CLASS = booleanArrayOf(
@@ -286,5 +312,92 @@ object ScoreCanvasGeometry {
             }
         }
         return bestIssue
+    }
+
+    /**
+     * Returns `true` when [issue] represents an ensemble-wide phenomenon (tempo/chord drift,
+     * ensemble spread, or unattributed issue) that should receive full-height emphasis.
+     */
+    fun isEnsembleWideIssue(issue: ClinicIssue): Boolean =
+        issue.type in ENSEMBLE_ISSUE_TYPES ||
+            issue.attributionConfidence == AttributionConfidence.ENSEMBLE ||
+            issue.attributedParts.none { it.isNotBlank() }
+
+    /**
+     * Resolves the specific [StaffBand] rows that should receive focused part-targeted highlight
+     * boxes for [issue], preserved in score order.
+     *
+     * Returns an empty list for ensemble-wide issues (`HARMONY_CHORD_DRIFT`, `RHYTHM_RUSHING`,
+     * `RHYTHM_DRAGGING`, `RHYTHM_ENSEMBLE_SPREAD`, or `ENSEMBLE` confidence / empty attribution),
+     * signaling full-height ensemble emphasis instead of single-part boxing.
+     */
+    fun resolveTargetStaffBands(
+        layout: ScoreCanvasLayout,
+        issue: ClinicIssue
+    ): List<StaffBand> {
+        if (isEnsembleWideIssue(issue)) return emptyList()
+        val normalizedTargets = issue.attributedParts
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        if (normalizedTargets.isEmpty()) return emptyList()
+
+        return layout.staffBands.filter { band ->
+            normalizedTargets.any { target ->
+                band.partName.equals(target, ignoreCase = true) ||
+                    band.shortName.equals(target, ignoreCase = true) ||
+                    band.partId.equals(target, ignoreCase = true)
+            }
+        }
+    }
+
+    /**
+     * Consolidates all issues inside a single measure into at most ONE top-rail tag
+     * (picking the highest-severity / earliest issue as primary, with a `+N` suffix when
+     * additional issues share the measure). Prevents horizontal tag collisions.
+     */
+    fun consolidateMeasureTopRailTag(
+        measureIssues: List<ClinicIssue>,
+        labelProvider: (ClinicIssue) -> String = ClinicFormatters::issueShortMetric
+    ): MeasureTopRailTag? {
+        if (measureIssues.isEmpty()) return null
+        val primary = measureIssues.minWith(
+            compareBy<ClinicIssue>(
+                { if (it.severity == IssueSeverity.CRITICAL) 0 else 1 },
+                { it.beatInMeasure },
+                { it.id }
+            )
+        )
+        val extraCount = (measureIssues.size - 1).coerceAtLeast(0)
+        val primaryLabel = labelProvider(primary)
+        val displayLabel = if (extraCount > 0) "$primaryLabel +$extraCount" else primaryLabel
+        return MeasureTopRailTag(
+            measureNumber = primary.measureNumber,
+            primaryIssue = primary,
+            primaryLabel = primaryLabel,
+            extraCount = extraCount,
+            displayLabel = displayLabel,
+            severity = primary.severity
+        )
+    }
+
+    /**
+     * Builds a map of `measureNumber -> MeasureTopRailTag` with strictly at most one
+     * consolidated badge per measure.
+     */
+    fun buildTopRailTags(
+        issues: List<ClinicIssue>,
+        labelProvider: (ClinicIssue) -> String = ClinicFormatters::issueShortMetric
+    ): Map<Int, MeasureTopRailTag> {
+        if (issues.isEmpty()) return emptyMap()
+        val grouped = issues.groupBy { it.measureNumber }
+        val result = LinkedHashMap<Int, MeasureTopRailTag>(grouped.size)
+        for ((measureNumber, list) in grouped) {
+            consolidateMeasureTopRailTag(list, labelProvider)?.let { tag ->
+                result[measureNumber] = tag
+            }
+        }
+        return result
     }
 }

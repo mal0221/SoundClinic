@@ -3,6 +3,7 @@ package com.soundclinic.app.ui.state
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueCategory
 import com.soundclinic.model.IssueSeverity
+import com.soundclinic.model.ScorePart
 
 /**
  * Filter criteria applied to diagnostic issues across the score canvas,
@@ -81,4 +82,43 @@ fun extractAttributedPartNames(issues: List<ClinicIssue>): List<String> {
         }
     }
     return seen.toList()
+}
+
+/**
+ * Derives part filter chip labels in exact [scoreParts] score order (e.g. `Lead` through `Bass`),
+ * appending any extra attributed part names not found in [scoreParts], and falling back to
+ * [extractAttributedPartNames] when [scoreParts] is empty (e.g. audio-only mode).
+ */
+fun extractOrderedPartFilterNames(
+    issues: List<ClinicIssue>,
+    scoreParts: List<ScorePart>
+): List<String> {
+    if (scoreParts.isEmpty()) {
+        return extractAttributedPartNames(issues)
+    }
+
+    val ordered = ArrayList<String>(scoreParts.size)
+    val seenLower = HashSet<String>()
+    val aliasLower = HashSet<String>()
+
+    for (part in scoreParts) {
+        val canonical = part.name.trim()
+        if (canonical.isNotEmpty() && seenLower.add(canonical.lowercase())) {
+            ordered.add(canonical)
+        }
+        val shortTrim = part.shortName.trim()
+        if (shortTrim.isNotEmpty()) aliasLower.add(shortTrim.lowercase())
+        val idTrim = part.id.trim()
+        if (idTrim.isNotEmpty()) aliasLower.add(idTrim.lowercase())
+    }
+
+    for (attr in extractAttributedPartNames(issues)) {
+        val key = attr.lowercase()
+        if (key !in seenLower && key !in aliasLower) {
+            seenLower.add(key)
+            ordered.add(attr)
+        }
+    }
+
+    return ordered
 }
