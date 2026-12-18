@@ -524,10 +524,8 @@ class RhythmDeviationDetector {
         return best
     }
 
-    private fun formatMusicalBeat(beatInMeasure: Double, ts: TimeSignature): String {
-        val beatInTs = if (ts.denominator == 4) beatInMeasure else beatInMeasure * (ts.denominator / 4.0)
-        return MusicTheoryUtil.formatMusicalBeat(beatInTs, ts)
-    }
+    private fun formatMusicalBeat(beatInMeasure: Double, ts: TimeSignature): String =
+        MusicTheoryUtil.formatMusicalBeat(beatInMeasure, ts)
 
     companion object {
         const val SPREAD_HALF_WINDOW_SEC = 0.100

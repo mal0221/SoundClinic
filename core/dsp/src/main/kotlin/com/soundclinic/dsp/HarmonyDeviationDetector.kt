@@ -2426,8 +2426,7 @@ class HarmonyDeviationDetector {
         measureByNumber: Map<Int, MeasureInfo>
     ): String {
         val ts = measureByNumber[measureNumber]?.timeSignature ?: DEFAULT_TIME_SIGNATURE
-        val beatInTs = if (ts.denominator == 4) beatInMeasure else beatInMeasure * (ts.denominator / 4.0)
-        return MusicTheoryUtil.formatMusicalBeat(beatInTs, ts)
+        return MusicTheoryUtil.formatMusicalBeat(beatInMeasure, ts)
     }
 
     internal fun passesIntonationStabilityGate(

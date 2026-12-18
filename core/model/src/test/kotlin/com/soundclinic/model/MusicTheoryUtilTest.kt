@@ -117,8 +117,23 @@ class MusicTheoryUtilTest {
 
         val ts68 = TimeSignature(6, 8)
         assertEquals("1/6拍目", MusicTheoryUtil.formatMusicalBeat(0.0, ts68))
-        assertEquals("4/6拍目", MusicTheoryUtil.formatMusicalBeat(3.0, ts68))
-        assertEquals("6/12拍目", MusicTheoryUtil.formatMusicalBeat(2.25, ts68))
+        assertEquals("4/6拍目", MusicTheoryUtil.formatMusicalBeat(1.5, ts68))
+        assertEquals("6/6拍目", MusicTheoryUtil.formatMusicalBeat(2.5, ts68))
+        assertEquals("5.5/6拍目", MusicTheoryUtil.formatMusicalBeat(2.25, ts68))
+
+        val ts22 = TimeSignature(2, 2)
+        assertEquals("1/2拍目", MusicTheoryUtil.formatMusicalBeat(0.0, ts22))
+        assertEquals("1.5/2拍目", MusicTheoryUtil.formatMusicalBeat(1.0, ts22))
+        assertEquals("2/2拍目", MusicTheoryUtil.formatMusicalBeat(2.0, ts22))
+
+        val ts716 = TimeSignature(7, 16)
+        assertEquals("1/7拍目", MusicTheoryUtil.formatMusicalBeat(0.0, ts716))
+        assertEquals("5/7拍目", MusicTheoryUtil.formatMusicalBeat(1.0, ts716))
+
+        // Extreme numerator must not overflow Int arithmetic
+        val tsHuge = TimeSignature(Int.MAX_VALUE, 4)
+        assertEquals("2/${Int.MAX_VALUE}拍目", MusicTheoryUtil.formatMusicalBeat(1.0, tsHuge))
+        assertTrue(MusicTheoryUtil.formatMusicalBeat(1e12, tsHuge).endsWith("拍目"))
 
         // Safe clamping & non-finite handling
         assertEquals("--", MusicTheoryUtil.formatMusicalBeat(Double.NaN, ts44))

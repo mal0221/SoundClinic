@@ -6,6 +6,7 @@ import kotlin.math.abs
 import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Pure deterministic helpers for pitch conversion, cent deviation, musical beat formatting, and file name normalization.
@@ -86,17 +87,20 @@ object MusicTheoryUtil {
         formatMusicalBeat(beatInMeasure, timeSignature.numerator, timeSignature.denominator)
 
     /**
-     * Formats 0-based [beatInMeasure] into intuitive musical fractional notation aligned with [numerator]/[denominator].
-     * Returns `"--"` for non-finite beats and safely clamps negative or out-of-range inputs.
+     * Formats 0-based quarter-note [beatInMeasure] into intuitive musical fractional notation aligned with
+     * [numerator]/[denominator]. Returns `"--"` for non-finite beats and safely clamps out-of-range inputs.
      */
     fun formatMusicalBeat(beatInMeasure: Double, numerator: Int, denominator: Int): String {
         if (!beatInMeasure.isFinite()) return "--"
         val safeNum = if (numerator > 0) numerator else 4
         val safeDen = if (denominator > 0 && (denominator and (denominator - 1)) == 0) denominator else 4
         val sixteenthsPerBeat = (16 / safeDen).coerceAtLeast(2)
-        val totalSixteenths = safeNum * sixteenthsPerBeat
+        val totalSixteenths = safeNum.toLong() * sixteenthsPerBeat.toLong()
+        val beatScale = safeDen / 4.0
         val maxBeatExclusive = (safeNum.toDouble() - 1e-6).coerceAtLeast(0.0)
-        val clamped = beatInMeasure.coerceIn(0.0, maxBeatExclusive)
+        val maxQuarterExclusive = maxBeatExclusive / beatScale
+        val clamped = (beatInMeasure.coerceIn(0.0, maxQuarterExclusive) * beatScale)
+            .coerceIn(0.0, maxBeatExclusive)
 
         val nearestInt0 = clamped.roundToInt().coerceIn(0, safeNum - 1)
         if (abs(clamped - nearestInt0.toDouble()) <= BEAT_SNAP_TOLERANCE) {
@@ -109,7 +113,7 @@ object MusicTheoryUtil {
             return "${nearestHalfBase0 + 1}.5/${safeNum}拍目"
         }
 
-        val idx = ((clamped * sixteenthsPerBeat).roundToInt() + 1).coerceIn(1, totalSixteenths)
+        val idx = ((clamped * sixteenthsPerBeat).roundToLong() + 1L).coerceIn(1L, totalSixteenths)
         return "${idx}/${totalSixteenths}拍目"
     }
 

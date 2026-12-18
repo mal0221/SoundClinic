@@ -153,7 +153,7 @@ class RealFft(val size: Int) {
         val hr = halfReal
         val hi = halfImag
         val pcmLen = pcm.size
-        if (startIndex >= 0 && startIndex + size <= pcmLen) {
+        if (startIndex >= 0 && startIndex <= pcmLen - size) {
             var p = startIndex
             var w = 0
             for (m in 0 until halfSize) {

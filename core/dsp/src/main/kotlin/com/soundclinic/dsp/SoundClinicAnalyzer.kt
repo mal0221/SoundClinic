@@ -1077,13 +1077,25 @@ class SoundClinicAnalyzer {
         val onsetFuture = CompletableFuture.supplyAsync {
             PercussiveOnsetDetector().extract(normalizedAudio)
         }
-        val salience = PitchSalienceExtractor().extract(normalizedAudio)
-        val onsetResult = try {
-            onsetFuture.get()
+        try {
+            val salience = PitchSalienceExtractor().extract(normalizedAudio)
+            val onsetResult = onsetFuture.get()
+            return salience to onsetResult
+        } catch (e: InterruptedException) {
+            onsetFuture.cancel(true)
+            Thread.currentThread().interrupt()
+            throw e
         } catch (e: ExecutionException) {
+            onsetFuture.cancel(true)
             throw (e.cause ?: e)
+        } catch (t: Throwable) {
+            onsetFuture.cancel(true)
+            throw t
+        } finally {
+            if (!onsetFuture.isDone) {
+                onsetFuture.cancel(true)
+            }
         }
-        return salience to onsetResult
     }
 
     private fun extractVisualContour(
@@ -1106,10 +1118,15 @@ class SoundClinicAnalyzer {
         }
         val activeRmsThresh = max(1e-4f, min(0.015f, peakRms * 0.08f))
 
-        val rawCount = ceil(totalScoreSec / CONTOUR_TARGET_HOP_SEC).toInt().coerceAtLeast(1)
-        val numPoints = rawCount.coerceAtMost(MAX_CONTOUR_POINTS)
-        val effectiveHopSec = if (rawCount > MAX_CONTOUR_POINTS) {
-            totalScoreSec / numPoints.toDouble()
+        val safeTotalScoreSec = totalScoreSec.coerceAtMost(Float.MAX_VALUE.toDouble())
+        val rawCountDouble = ceil(safeTotalScoreSec / CONTOUR_TARGET_HOP_SEC).coerceAtLeast(1.0)
+        val numPoints = if (rawCountDouble >= MAX_CONTOUR_POINTS.toDouble()) {
+            MAX_CONTOUR_POINTS
+        } else {
+            rawCountDouble.toInt().coerceAtLeast(1)
+        }
+        val effectiveHopSec = if (rawCountDouble > MAX_CONTOUR_POINTS.toDouble()) {
+            safeTotalScoreSec / numPoints.toDouble()
         } else {
             CONTOUR_TARGET_HOP_SEC
         }
@@ -1121,12 +1138,21 @@ class SoundClinicAnalyzer {
 
         val numBins = PitchSalienceExtractor.NUM_CENT_BINS
         val salThresh = max(1e-5f, globalMaxSal * 0.05f)
+        val totalAudioSec = salience.numFrames * salience.hopSec
 
         for (i in 0 until numPoints) {
-            val sSec = (i * effectiveHopSec).coerceIn(0.0, totalScoreSec)
-            val sNext = ((i + 1) * effectiveHopSec).coerceIn(sSec, totalScoreSec)
+            val sSec = (i * effectiveHopSec).coerceIn(0.0, safeTotalScoreSec)
+            val sNext = ((i + 1) * effectiveHopSec).coerceIn(sSec, safeTotalScoreSec)
             val aStart = scoreToAudioSec(sSec)
             val aEnd = scoreToAudioSec(sNext).coerceAtLeast(aStart)
+
+            if (!aStart.isFinite() || !aEnd.isFinite() || aStart >= totalAudioSec || aEnd < 0.0) {
+                scoreSecPoints.add(sSec.toFloat().coerceIn(0f, Float.MAX_VALUE))
+                rmsEnvelope.add(0f)
+                dominantMidiPitches.add(Float.NaN)
+                pitchConfidence.add(0f)
+                continue
+            }
 
             val fLo = kotlin.math.floor(aStart / salience.hopSec).toInt()
                 .coerceIn(0, salience.numFrames - 1)
