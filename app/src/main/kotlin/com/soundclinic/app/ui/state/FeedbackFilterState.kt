@@ -103,7 +103,11 @@ fun applyCategoryTopN(
     )
 
     val byCategory = issues.groupBy { it.category }
-    val selected = ArrayList<ClinicIssue>(minOf(issues.size, maxPerCategory * IssueCategory.entries.size))
+    val maxCapacity = minOf(
+        issues.size.toLong(),
+        maxPerCategory.toLong() * IssueCategory.entries.size.toLong()
+    ).toInt()
+    val selected = ArrayList<ClinicIssue>(maxCapacity)
     for (category in IssueCategory.entries) {
         val bucket = byCategory[category] ?: continue
         selected.addAll(bucket.sortedWith(rankComparator).take(maxPerCategory))
@@ -259,4 +263,36 @@ fun extractOrderedPartFilterNames(
     }
 
     return ordered
+}
+
+/**
+ * Cycles deterministically to the previous (`forward = false`) or next (`forward = true`)
+ * issue in [visibleIssues], wrapping cleanly around the list boundaries.
+ */
+fun findAdjacentIssue(
+    visibleIssues: List<ClinicIssue>,
+    currentIssueId: String?,
+    currentMeasureNumber: Int?,
+    forward: Boolean
+): ClinicIssue? {
+    if (visibleIssues.isEmpty()) return null
+    if (currentIssueId != null) {
+        val currentIdx = visibleIssues.indexOfFirst { it.id == currentIssueId }
+        if (currentIdx >= 0) {
+            val nextIdx = if (forward) {
+                (currentIdx + 1) % visibleIssues.size
+            } else {
+                (currentIdx - 1 + visibleIssues.size) % visibleIssues.size
+            }
+            return visibleIssues[nextIdx]
+        }
+    }
+    if (currentMeasureNumber != null) {
+        return if (forward) {
+            visibleIssues.firstOrNull { it.measureNumber > currentMeasureNumber } ?: visibleIssues.first()
+        } else {
+            visibleIssues.lastOrNull { it.measureNumber < currentMeasureNumber } ?: visibleIssues.last()
+        }
+    }
+    return if (forward) visibleIssues.first() else visibleIssues.last()
 }

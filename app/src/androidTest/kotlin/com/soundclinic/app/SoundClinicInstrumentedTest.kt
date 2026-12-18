@@ -129,7 +129,9 @@ class SoundClinicInstrumentedTest {
         composeRule.onNodeWithText("解析を開始").assertIsEnabled().performClick()
 
         // Wait up to 20s for Audio-Only FeedbackScreen to complete with zero crashes
-        waitForText("全体ピッチ", timeoutMillis = 20_000L)
+        waitForText("表示設定", timeoutMillis = 20_000L)
+        composeRule.onNodeWithTag("display_settings_toggle").assertIsDisplayed().performClick()
+        waitForText("全体ピッチ", timeoutMillis = 5_000L)
         composeRule.onNodeWithText("全体ピッチ").assertIsDisplayed()
         composeRule.onNodeWithText("音響単独診断", substring = true).assertIsDisplayed()
     }
@@ -148,13 +150,33 @@ class SoundClinicInstrumentedTest {
         composeRule.onNodeWithText("解析を開始").performClick()
 
         // Wait up to 45s for full Score-Guided + PDF DSP analysis to finish
-        waitForText("平均 / 基準BPM", timeoutMillis = 45_000L)
+        waitForText("表示設定", timeoutMillis = 45_000L)
+        composeRule.onNodeWithTag("display_settings_toggle").assertIsDisplayed().performClick()
+        waitForText("平均 / 基準BPM", timeoutMillis = 5_000L)
         composeRule.onNodeWithText("平均 / 基準BPM").assertIsDisplayed()
+        composeRule.onNodeWithTag("top_n_issue_slider").assertIsDisplayed()
+        composeRule.onNodeWithTag("display_settings_toggle").performClick()
 
-        // 1. Score Canvas tab + Global Minimap Scrubber + A–B Measure Range Loop Bar
+        // 1. Score tab defaults to Piano-Roll, supports switching to Staff, full-song play, loop & minimap toggles
         composeRule.onNodeWithText("楽譜").assertIsDisplayed()
+        composeRule.onNodeWithTag("piano_roll_canvas").assertIsDisplayed()
+        composeRule.onNodeWithTag("full_song_play_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("score_view_mode_toggle").assertIsDisplayed()
+        composeRule.onNodeWithText("五線譜").performClick()
+        composeRule.onNodeWithText("ピアノロール").performClick()
+        composeRule.onNodeWithTag("piano_roll_canvas").assertIsDisplayed()
+
+        // Expand Loop Range and Minimap toggles when in portrait mode
+        if (composeRule.onAllNodes(hasTestTag("loop_range_toggle")).fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithTag("loop_range_toggle").performClick()
+            waitForText("をループ再生", substring = true, timeoutMillis = 5_000L)
+            composeRule.onNodeWithText("前後+1小節").assertIsDisplayed()
+            composeRule.onNodeWithTag("loop_range_toggle").performClick()
+        }
+        if (composeRule.onAllNodes(hasTestTag("minimap_toggle")).fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithTag("minimap_toggle").performClick()
+        }
         composeRule.onNode(hasContentDescription("全体ミニマップ（全8小節）")).assertIsDisplayed()
-        composeRule.onNode(hasText("区間ループ", substring = true)).assertIsDisplayed()
 
         // 2. PDF Overlay tab + zoom "+" button -> 150% + Global Minimap
         composeRule.onNodeWithText("PDF原譜").performClick()
@@ -170,8 +192,9 @@ class SoundClinicInstrumentedTest {
         composeRule.onNodeWithText("優先練習箇所 Top 5").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("総合スコア").performScrollTo().assertIsDisplayed()
 
-        // 4. Issue List tab ("一覧") -> open MeasureDetailSheet -> check-off, 3-way playback, & Just Intonation guide
+        // 4. Issue List tab ("一覧") -> verify Top-N slider -> open MeasureDetailSheet -> expand, check-off, playback, Just Intonation guide
         composeRule.onNodeWithText("一覧").performClick()
+        composeRule.onNodeWithTag("top_n_issue_slider").assertIsDisplayed()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodes(hasText("拍目", substring = true))
                 .fetchSemanticsNodes()
@@ -183,6 +206,16 @@ class SoundClinicInstrumentedTest {
             composeRule.onAllNodes(hasTestTag("detail_resolve_toggle"))
                 .fetchSemanticsNodes()
                 .isNotEmpty()
+        }
+        if (composeRule.onAllNodes(hasTestTag("detail_expand_toggle")).fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithTag("detail_expand_toggle")
+                .assertIsDisplayed()
+                .assertTextEquals("拡大")
+                .performClick()
+            composeRule.onNodeWithTag("detail_expand_toggle")
+                .assertIsDisplayed()
+                .assertTextEquals("標準")
+                .performClick()
         }
         composeRule.onNodeWithTag("detail_resolve_toggle")
             .assertIsDisplayed()

@@ -223,7 +223,7 @@ object ClinicFormatters {
 
     /** Short human-readable tabular metric label rendered on canvas flags and compact list cells. */
     fun issueShortMetric(issue: ClinicIssue): String {
-        if (issue.type == IssueType.HARMONY_UNISON_SPREAD) {
+        if (issue.isMixedHighLow || issue.type == IssueType.HARMONY_UNISON_SPREAD) {
             return formatPitchShortHumanJa(
                 cents = issue.deviationCents ?: 0.0,
                 isMixedHighLow = true

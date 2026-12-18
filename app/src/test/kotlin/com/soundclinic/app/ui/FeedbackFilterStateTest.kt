@@ -4,6 +4,7 @@ import com.soundclinic.app.ui.state.DEFAULT_MAX_ISSUES_PER_CATEGORY
 import com.soundclinic.app.ui.state.FeedbackFilterState
 import com.soundclinic.app.ui.state.applyCategoryTopN
 import com.soundclinic.app.ui.state.filterIssues
+import com.soundclinic.app.ui.state.findAdjacentIssue
 import com.soundclinic.app.ui.state.selectPreferredIssueForMeasure
 import com.soundclinic.model.AttributionConfidence
 import com.soundclinic.model.ClinicIssue
@@ -222,5 +223,40 @@ class FeedbackFilterStateTest {
             resolvedIssueIds = setOf("m15-resolved", "m15-unresolved")
         )
         assertEquals("m15-resolved", fallback?.id)
+    }
+
+    @Test
+    fun applyCategoryTopN_handlesIntMaxValueWithoutCapacityOverflow() {
+        val issues = listOf(
+            makeIssue("h-1", IssueCategory.HARMONY, IssueSeverity.CRITICAL, measureNumber = 1),
+            makeIssue("r-1", IssueCategory.RHYTHM, IssueSeverity.WARNING, measureNumber = 2)
+        )
+        val result = applyCategoryTopN(issues, maxPerCategory = Int.MAX_VALUE)
+        assertEquals(listOf("h-1", "r-1"), result.map { it.id })
+    }
+
+    @Test
+    fun findAdjacentIssue_cyclesForwardBackwardAndWrapsCleanly() {
+        val i1 = makeIssue("i-1", IssueCategory.HARMONY, IssueSeverity.CRITICAL, measureNumber = 2)
+        val i2 = makeIssue("i-2", IssueCategory.RHYTHM, IssueSeverity.WARNING, measureNumber = 5)
+        val i3 = makeIssue("i-3", IssueCategory.HARMONY, IssueSeverity.WARNING, measureNumber = 9)
+        val list = listOf(i1, i2, i3)
+
+        // Forward cycling & wrap-around
+        assertEquals("i-1", findAdjacentIssue(list, null, null, forward = true)?.id)
+        assertEquals("i-2", findAdjacentIssue(list, "i-1", 2, forward = true)?.id)
+        assertEquals("i-3", findAdjacentIssue(list, "i-2", 5, forward = true)?.id)
+        assertEquals("i-1", findAdjacentIssue(list, "i-3", 9, forward = true)?.id)
+
+        // Backward cycling & wrap-around
+        assertEquals("i-3", findAdjacentIssue(list, null, null, forward = false)?.id)
+        assertEquals("i-2", findAdjacentIssue(list, "i-3", 9, forward = false)?.id)
+        assertEquals("i-1", findAdjacentIssue(list, "i-2", 5, forward = false)?.id)
+        assertEquals("i-3", findAdjacentIssue(list, "i-1", 2, forward = false)?.id)
+
+        // Measure-based fallback when current measure has no visible issue
+        assertEquals("i-2", findAdjacentIssue(list, null, 3, forward = true)?.id)
+        assertEquals("i-1", findAdjacentIssue(list, null, 3, forward = false)?.id)
+        assertEquals(null, findAdjacentIssue(emptyList(), null, null, forward = true))
     }
 }

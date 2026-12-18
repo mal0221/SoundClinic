@@ -601,7 +601,7 @@ private fun DrawScope.drawScoreContent(
             )
         }
 
-        // Row 3: Measure number (m.001) right above header bottom hairline
+        // Row 3: Measure number (1小節) right above header bottom hairline
         val numText = ClinicFormatters.formatMeasureIndex(span.measureNumber)
         val numLayout = textMeasurer.measure(numText, measureNumStyle)
         drawText(

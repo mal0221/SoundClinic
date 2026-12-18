@@ -536,6 +536,18 @@ class AnalysisCoordinatorTest {
         assertEquals(1.0, capped.audioStartSec, 1e-6)
         assertEquals(AnalysisCoordinator.MAX_LOOP_RANGE_MEASURES * 2.0 + 1.0, capped.audioEndSec, 1e-6)
 
+        // Full-song playback from measure 10 must span through all 201 measures (NOT capped at 32)
+        val fullSong = coordinator.computeFullSongWindow(
+            startMeasure = 10,
+            report = report,
+            score = longScore,
+            audioDurationSec = 410.0
+        )
+        assertEquals(18.0, fullSong.scoreStartSec, 1e-6)
+        assertEquals(totalMeasures * 2.0, fullSong.scoreEndSec, 1e-6)
+        assertEquals(19.0, fullSong.audioStartSec, 1e-6)
+        assertEquals(410.0, fullSong.audioEndSec, 1e-6)
+
         // 0-duration audio must clamp cleanly to 0.0..0.0 without throwing.
         val zeroAudio = coordinator.computeMeasureRangeWindow(
             startMeasure = 1,

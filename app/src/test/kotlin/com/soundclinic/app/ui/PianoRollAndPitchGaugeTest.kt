@@ -4,6 +4,11 @@ import com.soundclinic.app.ui.components.PianoRollContourPoint
 import com.soundclinic.app.ui.components.PianoRollGeometry
 import com.soundclinic.app.ui.components.computePitchGaugeNormalizedPosition
 import com.soundclinic.app.ui.components.pitchGaugeHeadlineJa
+import com.soundclinic.app.ui.screens.extractPianoRollContour
+import com.soundclinic.app.ui.state.ClinicFormatters
+import com.soundclinic.model.AnalysisMode
+import com.soundclinic.model.AnalysisReport
+import com.soundclinic.model.AudioVisualContour
 import com.soundclinic.model.AttributionConfidence
 import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueCategory
@@ -190,6 +195,53 @@ class PianoRollAndPitchGaugeTest {
         val visContour = PianoRollGeometry.findVisibleContourRange(precomputed, minSec = 0.7, maxSec = 2.6)
         assertEquals(1..2, visContour)
         assertTrue(PianoRollGeometry.findVisibleContourRange(precomputed, minSec = 10.0, maxSec = 12.0).isEmpty())
+
+        // Gap query strictly between adjacent contour points (0.8 and 2.5) must return EMPTY
+        assertTrue(PianoRollGeometry.findVisibleContourRange(precomputed, minSec = 1.0, maxSec = 2.0).isEmpty())
+
+        // Inverted visible span range must return EMPTY
+        assertTrue(PianoRollGeometry.findVisibleSpanRange(layout, visibleLeftPx = 290f, visibleRightPx = 220f).isEmpty())
+    }
+
+    @Test
+    fun extractPianoRollContour_mapsVisualContourAndHandlesNaNAndMixedFlag() {
+        val contour = AudioVisualContour(
+            hopSec = 0.05,
+            scoreSecPoints = listOf(0.0f, 0.05f, 0.10f),
+            rmsEnvelope = listOf(0.1f, 0.75f, 0.02f),
+            dominantMidiPitches = listOf(60.2f, Float.NaN, 64.0f),
+            pitchConfidence = listOf(0.9f, 0.0f, 0.85f)
+        )
+        val report = AnalysisReport(
+            id = "rep-contour",
+            mode = AnalysisMode.SCORE_GUIDED,
+            scoreTitle = "Contour Test",
+            audioFileName = "test.wav",
+            analysisDurationMs = 100L,
+            alignmentConfidence = 0.9f,
+            overallPitchDriftCents = -12.0,
+            averageBpm = 120.0,
+            expectedBpm = 120.0,
+            totalMeasures = 3,
+            issues = emptyList(),
+            measureDiagnostics = emptyList(),
+            alignmentCurve = emptyList(),
+            pageLayouts = emptyList(),
+            visualContour = contour
+        )
+        val mapped = extractPianoRollContour(report)
+        assertEquals(3, mapped.size)
+        assertEquals(0.0, mapped[0].scoreSec, 1e-6)
+        assertEquals(60.2f, mapped[0].dominantMidi!!, 1e-4f)
+        assertNull("NaN dominantMidi must map to null", mapped[1].dominantMidi)
+        assertEquals(0.75f, mapped[1].rms, 1e-4f)
+        assertEquals(64.0f, mapped[2].dominantMidi!!, 1e-4f)
+        assertTrue(extractPianoRollContour(null).isEmpty())
+
+        // isMixedHighLow flag drives short metric even on non-unison-spread issue types
+        val mixedIssue = sampleIssue("mixed-1", measureNumber = 1, scoreStartSec = 0.5, expectedMidi = 64)
+            .copy(isMixedHighLow = true)
+        assertEquals("↕高低混在", ClinicFormatters.issueShortMetric(mixedIssue))
     }
 
     @Test
