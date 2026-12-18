@@ -7,6 +7,9 @@ import com.soundclinic.model.ClinicIssue
 import com.soundclinic.model.IssueCategory
 import com.soundclinic.model.IssueSeverity
 import com.soundclinic.model.IssueType
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -115,6 +118,25 @@ object ClinicFormatters {
         AnalysisStage.FEATURE_EXTRACTION -> "特徴抽出"
         AnalysisStage.TIME_ALIGNMENT -> "楽譜同期 (DTW)"
         AnalysisStage.DIAGNOSIS -> "診断生成"
+    }
+
+    private val SESSION_TIME_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("MM/dd HH:mm", Locale.US)
+
+    fun formatSessionTimestamp(
+        epochMs: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): String {
+        if (epochMs <= 0L) return "--/-- --:--"
+        return runCatching {
+            Instant.ofEpochMilli(epochMs).atZone(zoneId).format(SESSION_TIME_FORMATTER)
+        }.getOrDefault("--/-- --:--")
+    }
+
+    fun formatSignedDelta(delta: Int, unit: String): String = when {
+        delta > 0 -> "+${delta}$unit"
+        delta < 0 -> "${delta}$unit"
+        else -> "±0$unit"
     }
 
     /** Short tabular metric label rendered on score canvas flags and compact list cells. */

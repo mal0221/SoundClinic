@@ -223,9 +223,10 @@ private fun PitchDriftChartCard(
     val maxAbsDrift = remember(pitchPoints) {
         pitchPoints.maxOfOrNull { abs(it.second) }
     }
-    val trailingSummary = remember(overallPitchDriftCents, maxAbsDrift) {
+    val safeOverallDrift = overallPitchDriftCents?.takeIf { it.isFinite() }
+    val trailingSummary = remember(safeOverallDrift, maxAbsDrift) {
         when {
-            overallPitchDriftCents != null -> "平均 ${ClinicFormatters.formatCents(overallPitchDriftCents)}"
+            safeOverallDrift != null -> "平均 ${ClinicFormatters.formatCents(safeOverallDrift)}"
             maxAbsDrift != null -> "最大 ${ClinicFormatters.formatCents(maxAbsDrift)}"
             else -> "--"
         }
@@ -342,11 +343,12 @@ private fun PitchDriftChartCard(
                             pathEffect = if (isZero) null else dashGuide
                         )
                         val measured = textMeasurer.measure(label, axisStyle)
+                        val maxLabelY = (size.height - measured.size.height).coerceAtLeast(0f)
                         drawText(
                             textLayoutResult = measured,
                             topLeft = Offset(
                                 (bounds.left - measured.size.width - 5.dp.toPx()).coerceAtLeast(2.dp.toPx()),
-                                (y - measured.size.height * 0.5f).coerceIn(0f, size.height - measured.size.height)
+                                (y - measured.size.height * 0.5f).coerceIn(0f, maxLabelY)
                             )
                         )
                     }
@@ -466,12 +468,14 @@ private fun TempoStabilityChartCard(
             referenceBpm = refBpm ?: 120.0
         )
     }
-    val trailingSummary = remember(averageBpm, expectedBpm) {
+    val safeAverageBpm = averageBpm?.takeIf { it.isFinite() && it > 0.0 }
+    val safeExpectedBpm = expectedBpm?.takeIf { it.isFinite() && it > 0.0 }
+    val trailingSummary = remember(safeAverageBpm, safeExpectedBpm) {
         when {
-            averageBpm != null && expectedBpm != null ->
-                "${ClinicFormatters.formatBpm(averageBpm)} / 基準 ${expectedBpm.roundToInt()}"
-            averageBpm != null -> ClinicFormatters.formatBpm(averageBpm)
-            expectedBpm != null -> "基準 ${ClinicFormatters.formatBpm(expectedBpm)}"
+            safeAverageBpm != null && safeExpectedBpm != null ->
+                "${ClinicFormatters.formatBpm(safeAverageBpm)} / 基準 ${safeExpectedBpm.roundToInt()}"
+            safeAverageBpm != null -> ClinicFormatters.formatBpm(safeAverageBpm)
+            safeExpectedBpm != null -> "基準 ${ClinicFormatters.formatBpm(safeExpectedBpm)}"
             else -> "-- BPM"
         }
     }
@@ -577,11 +581,12 @@ private fun TempoStabilityChartCard(
                             pathEffect = dashGuide
                         )
                         val measured = textMeasurer.measure(label, axisStyle)
+                        val maxLabelY = (size.height - measured.size.height).coerceAtLeast(0f)
                         drawText(
                             textLayoutResult = measured,
                             topLeft = Offset(
                                 (bounds.left - measured.size.width - 5.dp.toPx()).coerceAtLeast(2.dp.toPx()),
-                                (y - measured.size.height * 0.5f).coerceIn(0f, size.height - measured.size.height)
+                                (y - measured.size.height * 0.5f).coerceIn(0f, maxLabelY)
                             )
                         )
                     }
@@ -715,7 +720,7 @@ private fun PartHealthBreakdownCard(
                         color = SwissColors.Ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(86.dp)
+                        modifier = Modifier.width(104.dp)
                     )
 
                     // Horizontal Swiss hairline / red bar
@@ -1007,15 +1012,16 @@ private fun DrawScope.drawMeasureXAxisTicks(
         val mid = (minMeasure + maxMeasure) / 2
         listOf(minMeasure, mid, maxMeasure).distinct()
     }
-    val labelY = (bounds.bottom + 4.dp.toPx()).coerceAtMost(size.height - 12.dp.toPx())
+    val labelY = (bounds.bottom + 4.dp.toPx()).coerceAtMost((size.height - 12.dp.toPx()).coerceAtLeast(0f))
     for ((index, m) in ticks.withIndex()) {
         val x = AnalyticsChartGeometry.measureToX(m, minMeasure, maxMeasure, bounds)
         val measured = textMeasurer.measure(ClinicFormatters.formatMeasureIndex(m), style)
+        val maxX = (bounds.right - measured.size.width).coerceAtLeast(bounds.left)
         val drawX = when {
-            ticks.size == 1 -> (x - measured.size.width * 0.5f).coerceIn(bounds.left, bounds.right - measured.size.width)
+            ticks.size == 1 -> (x - measured.size.width * 0.5f).coerceIn(bounds.left, maxX)
             index == 0 -> bounds.left
-            index == ticks.lastIndex -> (bounds.right - measured.size.width).coerceAtLeast(bounds.left)
-            else -> (x - measured.size.width * 0.5f).coerceIn(bounds.left, bounds.right - measured.size.width)
+            index == ticks.lastIndex -> maxX
+            else -> (x - measured.size.width * 0.5f).coerceIn(bounds.left, maxX)
         }
         drawText(
             textLayoutResult = measured,

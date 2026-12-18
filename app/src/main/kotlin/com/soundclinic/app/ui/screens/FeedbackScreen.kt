@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.soundclinic.app.data.TakeComparisonSummary
 import com.soundclinic.app.ui.components.AnalyticsChartsView
 import com.soundclinic.app.ui.components.ChevronLeftIcon
 import com.soundclinic.app.ui.components.InteractiveScoreCanvas
@@ -66,14 +67,17 @@ fun FeedbackScreen(
     modifier: Modifier = Modifier
 ) {
     val report = state.report
+    val effectiveScoreDoc = if (state.isArchivedReport) null else state.scoreDocument
+    val effectivePdfBitmap = if (state.isArchivedReport) null else state.pdfPageBitmap
+    val effectivePdfTotalPages = if (state.isArchivedReport) 0 else state.pdfTotalPages
     val allIssues = report?.issues.orEmpty()
     val filteredIssues = remember(allIssues, state.filterState) {
         filterIssues(allIssues, state.filterState)
     }
-    val orderedPartNames = remember(allIssues, state.scoreDocument) {
+    val orderedPartNames = remember(allIssues, effectiveScoreDoc) {
         extractOrderedPartFilterNames(
             issues = allIssues,
-            scoreParts = state.scoreDocument?.parts.orEmpty()
+            scoreParts = effectiveScoreDoc?.parts.orEmpty()
         )
     }
 
@@ -143,8 +147,9 @@ fun FeedbackScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     if (report != null) {
+                        val modeLabel = ClinicFormatters.analysisModeLabelJa(report.mode)
                         Text(
-                            text = ClinicFormatters.analysisModeLabelJa(report.mode),
+                            text = if (state.isArchivedReport) "$modeLabel・履歴アーカイブ" else modeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = SwissColors.InkSecondary
                         )
@@ -158,6 +163,12 @@ fun FeedbackScreen(
         if (report != null) {
             ReportSummaryStrip(report = report)
             SwissHairlineDivider()
+
+            // Take-to-take comparison banner (`前回比較`)
+            state.takeComparison?.let { comparison ->
+                TakeComparisonBanner(comparison = comparison)
+                SwissHairlineDivider()
+            }
 
             if (report.warnings.isNotEmpty()) {
                 Column(
@@ -217,7 +228,7 @@ fun FeedbackScreen(
         ) {
             when (state.activeFeedbackTab) {
                 FeedbackTab.SCORE_CANVAS -> {
-                    val scoreDoc = state.scoreDocument
+                    val scoreDoc = effectiveScoreDoc
                     if (scoreDoc != null) {
                         InteractiveScoreCanvas(
                             score = scoreDoc,
@@ -230,6 +241,8 @@ fun FeedbackScreen(
                         )
                     } else {
                         NoScoreCanvasFallback(
+                            isArchivedReport = state.isArchivedReport,
+                            onJumpToAnalytics = { callbacks.onSelectFeedbackTab(FeedbackTab.ANALYTICS) },
                             onJumpToIssueList = { callbacks.onSelectFeedbackTab(FeedbackTab.ISSUE_LIST) },
                             onPickScore = callbacks.onNavigateHome
                         )
@@ -238,9 +251,9 @@ fun FeedbackScreen(
 
                 FeedbackTab.PDF_OVERLAY -> {
                     PdfOverlayViewer(
-                        pageBitmap = state.pdfPageBitmap,
+                        pageBitmap = effectivePdfBitmap,
                         currentPage = state.pdfCurrentPage,
-                        totalPages = state.pdfTotalPages,
+                        totalPages = effectivePdfTotalPages,
                         pageLayouts = report?.pageLayouts.orEmpty(),
                         issues = filteredIssues,
                         selectedMeasureNumber = effectiveMeasureNumber,
@@ -254,18 +267,18 @@ fun FeedbackScreen(
                     if (report != null) {
                         AnalyticsChartsView(
                             report = report,
-                            scoreDocument = state.scoreDocument,
+                            scoreDocument = effectiveScoreDoc,
                             selectedMeasureNumber = effectiveMeasureNumber,
                             onJumpToMeasure = { measure ->
                                 callbacks.onSelectMeasure(measure)
-                                if (state.scoreDocument != null) {
+                                if (effectiveScoreDoc != null) {
                                     callbacks.onSelectFeedbackTab(FeedbackTab.SCORE_CANVAS)
                                 }
                             },
                             onSelectPartFilter = { partName ->
                                 callbacks.onUpdateFilter(state.filterState.copy(partFilter = partName))
                                 callbacks.onSelectFeedbackTab(
-                                    if (state.scoreDocument != null) {
+                                    if (effectiveScoreDoc != null) {
                                         FeedbackTab.SCORE_CANVAS
                                     } else {
                                         FeedbackTab.ISSUE_LIST
@@ -295,7 +308,7 @@ fun FeedbackScreen(
                         selectedIssueId = activeDetailIssue?.id,
                         onTapIssue = { issue ->
                             callbacks.onSelectIssue(issue)
-                            if (state.scoreDocument != null) {
+                            if (effectiveScoreDoc != null) {
                                 callbacks.onSelectFeedbackTab(FeedbackTab.SCORE_CANVAS)
                             }
                         }
@@ -311,9 +324,10 @@ fun FeedbackScreen(
                 measureDiagnostic = selectedMeasureDiag,
                 measureIssues = issuesForSelectedMeasure,
                 activeIssue = activeDetailIssue,
-                parts = state.scoreDocument?.parts.orEmpty(),
-                hasScoreReference = state.scoreDocument != null,
+                parts = effectiveScoreDoc?.parts.orEmpty(),
+                hasScoreReference = effectiveScoreDoc != null,
                 playback = state.playback,
+                playbackAvailable = !state.isArchivedReport,
                 onSelectIssue = callbacks.onSelectIssue,
                 onDismiss = callbacks.onDismissSelection,
                 onTogglePlayPause = callbacks.onTogglePlayPause,
@@ -383,6 +397,56 @@ private fun ReportSummaryStrip(report: AnalysisReport) {
             value = "${rhythmCount}件",
             highlight = rhythmCount > 0,
             modifier = Modifier.weight(0.75f)
+        )
+    }
+}
+
+@Composable
+private fun TakeComparisonBanner(comparison: TakeComparisonSummary) {
+    val scoreDeltaColor = if (comparison.healthScoreDelta < 0) SwissColors.SwissRed else SwissColors.Ink
+    val issueDeltaColor = if (comparison.totalIssuesDelta > 0) SwissColors.SwissRed else SwissColors.Ink
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SwissColors.NeutralSurface)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "前回比較",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = SwissColors.White,
+            modifier = Modifier
+                .background(SwissColors.Ink)
+                .padding(horizontal = 5.dp, vertical = 2.dp)
+        )
+        Text(
+            text = comparison.headlineJa,
+            style = MaterialTheme.typography.labelMedium.tabular(),
+            color = SwissColors.Ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = ClinicFormatters.formatSignedDelta(comparison.healthScoreDelta, "点"),
+            style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
+            color = scoreDeltaColor,
+            maxLines = 1
+        )
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(12.dp)
+                .background(SwissColors.Hairline)
+        )
+        Text(
+            text = ClinicFormatters.formatSignedDelta(comparison.totalIssuesDelta, "件"),
+            style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
+            color = issueDeltaColor,
+            maxLines = 1
         )
     }
 }
@@ -585,6 +649,8 @@ private fun IssueListViewport(
 
 @Composable
 private fun NoScoreCanvasFallback(
+    isArchivedReport: Boolean,
+    onJumpToAnalytics: () -> Unit,
     onJumpToIssueList: () -> Unit,
     onPickScore: () -> Unit
 ) {
@@ -596,20 +662,35 @@ private fun NoScoreCanvasFallback(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = "楽譜データが未読み込みのため、楽譜Canvasは表示できません",
+                text = if (isArchivedReport) {
+                    "履歴アーカイブ閲覧中のため、楽譜Canvasは表示できません"
+                } else {
+                    "楽譜データが未読み込みのため、楽譜Canvasは表示できません"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 color = SwissColors.Ink
             )
             Text(
-                text = "音響単独診断の結果は「指摘一覧」タブから確認できます。楽譜（.mxl / .mscz / .mid）を追加すると五線譜上に直接指摘を重ねて表示できます。",
+                text = if (isArchivedReport) {
+                    "保存された診断レポートは「推移」および「一覧」タブで詳細を確認できます。"
+                } else {
+                    "音響単独診断の結果は「指摘一覧」タブから確認できます。楽譜（.mxl / .mscz / .mid）を追加すると五線譜上に直接指摘を重ねて表示できます。"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = SwissColors.InkSecondary
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isArchivedReport) {
+                    SwissOutlineButton(
+                        text = "推移を表示",
+                        onClick = onJumpToAnalytics,
+                        accent = true
+                    )
+                }
                 SwissOutlineButton(
                     text = "指摘一覧を表示",
                     onClick = onJumpToIssueList,
-                    accent = true
+                    accent = !isArchivedReport
                 )
                 SwissOutlineButton(
                     text = "ホームへ戻る",
